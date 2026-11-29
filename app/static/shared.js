@@ -147,6 +147,18 @@ export function replace(host, ...children) {
   return host;
 }
 
+// A link target from the server is only used when it is http(s); a
+// `javascript:` URL in a href would run script on click.
+export function safeHttpUrl(url) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url, globalThis.location?.href);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 // The one page shown when the identity proxy ends the session (any API 401).
 export function showSessionEnded(workspace, reload = () => window.location.reload()) {
   const mark = element("span", { className: "route-pending-mark", "aria-hidden": "true" });

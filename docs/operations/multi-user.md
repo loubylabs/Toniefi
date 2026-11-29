@@ -70,6 +70,8 @@ This is the operator's job and TonieFi does not do it.
 
 ## Passwords and storage
 
+- Settings shows each user their email and a Sign out link (set `TONIEFI_LOGOUT_URL`; the sidebar
+  has the same link, but a phone only shows the one in Settings).
 - Each user saves their own myTonies username and password in Settings. The password is encrypted
   with `TONIEFI_SECRET_KEY` before it is written. Lose or change the key and every saved password
   reads as unset; users save theirs again, and nothing crashes. `TONIES_USERNAME` and

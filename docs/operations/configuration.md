@@ -71,7 +71,7 @@ that means and what the proxy in front must do.
 | `TONIEFI_AUTH_HEADER` | yes | The request header that carries the token. No default |
 | `TONIEFI_PUBLIC_ORIGIN` | yes | The one origin browsers use, as `scheme://host[:port]` with no path and no trailing slash, for example `https://tonie.example.com` |
 | `TONIEFI_SECRET_KEY` | yes | A Fernet key that encrypts stored myTonies passwords |
-| `TONIEFI_LOGOUT_URL` | no | Where the sidebar's "Sign out" link goes. Unset hides the link |
+| `TONIEFI_LOGOUT_URL` | no | Where the "Sign out" links (sidebar and Settings) go. Must be an absolute `http://` or `https://` URL. Unset hides the links |
 | `TONIEFI_USER_QUOTA_BYTES` | no | Each user's storage cap in bytes. Default `21474836480` (20 GiB); `0` means no cap |
 
 Make a secret key with
@@ -87,6 +87,7 @@ TonieFi refuses to start, with a message naming each problem, when:
 - `TONIEFI_SECRET_KEY` is not a valid Fernet key;
 - `TONIEFI_PUBLIC_ORIGIN` is not exactly what a browser sends as `Origin`: lower-case
   `http` or `https`, the host, and a port only when it is not the scheme's default, with no path;
+- `TONIEFI_LOGOUT_URL` is set and is not an absolute `http://` or `https://` URL;
 - `TONIEFI_USER_QUOTA_BYTES` is not a whole number of bytes, zero or more.
 
 With none of the first six set, the other multi-user variables are ignored and the app runs as a

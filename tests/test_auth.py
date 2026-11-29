@@ -382,11 +382,20 @@ def test_validate_names_each_missing_required_variable(mu, monkeypatch, attribut
     ("PUBLIC_ORIGIN", "https://tonie.test:443", "TONIEFI_PUBLIC_ORIGIN"),
     ("PUBLIC_ORIGIN", "http://tonie.test:80", "TONIEFI_PUBLIC_ORIGIN"),
     ("PUBLIC_ORIGIN", "tonie.test", "TONIEFI_PUBLIC_ORIGIN"),
+    ("LOGOUT_URL", "javascript:alert(1)", "TONIEFI_LOGOUT_URL"),
+    ("LOGOUT_URL", "/logout", "TONIEFI_LOGOUT_URL"),
+    ("LOGOUT_URL", "ftp://x", "TONIEFI_LOGOUT_URL"),
 ])
 def test_validate_refuses_an_unsafe_multi_user_config(mu, monkeypatch, attribute, value, named):
     monkeypatch.setattr(config, attribute, value)
     with pytest.raises(config.ConfigError, match=named):
         config.validate()
+
+
+@pytest.mark.parametrize("value", ["https://proxy.test/logout", ""])
+def test_validate_accepts_an_https_or_unset_logout_url(mu, monkeypatch, value):
+    monkeypatch.setattr(config, "LOGOUT_URL", value)
+    config.validate()
 
 
 def test_validate_accepts_an_origin_with_a_port(mu, monkeypatch):

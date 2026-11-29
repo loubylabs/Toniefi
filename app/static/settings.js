@@ -6,13 +6,19 @@ import {
   exactDuration,
   notify,
   replace,
+  safeHttpUrl,
   setBusy,
   showConfirmDialog,
   snapshotRefreshOutcome,
 } from "./shared.js";
 
 
-export function credentialView(credentials = {}, connectionResult = null) {
+// Multi-user mode seals the saved password; a home install stores it as plain text.
+const ENCRYPTED_NOTE = "Your myTonies password is stored encrypted on this server.";
+const ENCRYPTED_FORM_NOTE = `${ENCRYPTED_NOTE} Only you can use it.`;
+const PLAIN_TEXT_WARNING = "Credentials saved here are stored as plain text in the local SQLite database. Protect access to the TonieFi data directory.";
+
+export function credentialView(credentials = {}, connectionResult = null, hosted = false) {
   const source = credentials.source || "none";
   const configured = Boolean(credentials.configured);
   const state = connectionResult?.state === "connected"
@@ -41,7 +47,7 @@ export function credentialView(credentials = {}, connectionResult = null) {
         ? "Environment credentials are active. Local values cannot override them."
         : "Environment credentials are incomplete. Set both TONIES_USERNAME and TONIES_PASSWORD before TonieFi can connect."
       : source === "saved"
-        ? "These credentials are stored as plain text in TonieFi's local SQLite database."
+        ? hosted ? ENCRYPTED_NOTE : "These credentials are stored as plain text in TonieFi's local SQLite database."
         : "Add a myTonies username and password to manage Creative Tonies.",
   };
 }
@@ -120,6 +126,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
       ]),
     ]);
     const stale = element("div", { className: "stale-notice", role: "status", hidden: true });
+    const userSection = element("section", { className: "settings-section user-settings", "aria-labelledby": "user-settings-title", hidden: true });
     const account = element("section", { className: "settings-section account-settings", "aria-labelledby": "account-settings-title" });
     const system = element("section", { className: "settings-section system-settings", "aria-labelledby": "system-settings-title" });
     const disclosures = element("section", { className: "settings-section disclosure-settings", "aria-labelledby": "disclosure-settings-title" });
@@ -146,6 +153,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
     const removeSaved = element("button", { type: "button", className: "button button-secondary" }, [
       iconNode("trash"), element("span", { text: "Remove locally saved credentials" }),
     ]);
+    const storageWarning = element("span", { text: PLAIN_TEXT_WARNING });
     const environmentNotice = element("p", { className: "settings-environment-notice", hidden: true });
     const formResult = element("p", { className: "settings-form-result", role: "status", "aria-live": "polite" });
     const form = element("form", { className: "credential-form" }, [
@@ -162,7 +170,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
       environmentNotice,
       element("p", { className: "credential-warning" }, [
         iconNode("alert"),
-        element("span", { text: "Credentials saved here are stored as plain text in the local SQLite database. Protect access to the TonieFi data directory." }),
+        storageWarning,
       ]),
       element("p", { className: "credential-warning" }, [
         iconNode("alert"),
@@ -288,7 +296,9 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
     });
 
     function renderAccount() {
-      const view = credentialView(status?.credentials, connectionResult);
+      const hosted = Boolean(status?.user);
+      const view = credentialView(status?.credentials, connectionResult, hosted);
+      storageWarning.textContent = hosted ? ENCRYPTED_FORM_NOTE : PLAIN_TEXT_WARNING;
       const testState = view.state;
       const tested = connectionResult?.testedAt
         ? ` Tested ${new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(connectionResult.testedAt)}.`
@@ -334,6 +344,35 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
         statusBlock,
         sourceFacts,
         form,
+      );
+    }
+
+    // Multi-user mode only. The sidebar holds the same email and link, but it
+    // is hidden on a phone, which is where this section is the way to sign out.
+    function renderUser() {
+      const user = status?.user;
+      const logoutUrl = safeHttpUrl(status?.logout_url);
+      userSection.hidden = !user;
+      if (!user) {
+        replace(userSection);
+        return;
+      }
+      replace(userSection,
+        element("div", { className: "settings-section-heading" }, [
+          iconNode("account"),
+          element("div", {}, [
+            element("h2", { id: "user-settings-title", text: "Account" }),
+            element("p", { text: "The person using this TonieFi library." }),
+          ]),
+        ]),
+        element("dl", { className: "settings-facts account-facts" }, [
+          element("div", {}, [element("dt", { text: "Signed in as" }), element("dd", { text: user.email || "" })]),
+        ]),
+        ...(logoutUrl
+          ? [element("div", { className: "settings-form-actions" }, [
+            element("a", { className: "button button-secondary", href: logoutUrl, text: "Sign out" }),
+          ])]
+          : []),
       );
     }
 
@@ -412,6 +451,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
         replace(system);
         return;
       }
+      renderUser();
       renderAccount();
       renderSystem();
       renderDisclosures();
@@ -437,7 +477,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
       render();
     }
 
-    root.append(header, stale, account, system, disclosures);
+    root.append(header, stale, userSection, account, system, disclosures);
     replace(workspace, root);
     renderDisclosures();
     render();

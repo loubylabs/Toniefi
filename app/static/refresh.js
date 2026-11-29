@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { icon } from "./icons.js";
-import { element, notify, replace } from "./shared.js";
+import { element, notify, replace, safeHttpUrl } from "./shared.js";
 
 const ACTIVE_REFRESH_MS = 2500;
 const RESTING_REFRESH_MS = 30000;
@@ -220,7 +220,7 @@ export function updateShell(snapshot) {
   }
 
   const user = snapshot.status?.user;
-  const logoutUrl = snapshot.status?.logout_url;
+  const logoutUrl = safeHttpUrl(snapshot.status?.logout_url);
   const userSummary = document.getElementById("userSummary");
   if (userSummary) userSummary.hidden = !user;
   const userEmail = document.getElementById("userEmail");

@@ -111,6 +111,9 @@ def validate() -> None:
         problems.append("TONIEFI_USER_QUOTA_BYTES must be a whole number of bytes, 0 or more")
     if PUBLIC_ORIGIN and not _is_origin(PUBLIC_ORIGIN):
         problems.append("TONIEFI_PUBLIC_ORIGIN must be scheme://host[:port] with no path")
+    logout = urlsplit(LOGOUT_URL)
+    if LOGOUT_URL and (logout.scheme not in ("http", "https") or not logout.netloc):
+        problems.append("TONIEFI_LOGOUT_URL must be an absolute http:// or https:// URL")
     if problems:
         raise ConfigError("Multi-user configuration is not usable: " + "; ".join(problems) + ".")
 

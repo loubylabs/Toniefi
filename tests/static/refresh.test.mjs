@@ -336,6 +336,27 @@ test("the sidebar names the signed-in user and links Sign out only in multi-user
   }
 });
 
+test("the sidebar never links a logout URL that is not http(s)", () => {
+  const originalDocument = globalThis.document;
+  const document = new TestDocument();
+  const made = {};
+  for (const [id, tag] of [["userSummary", "p"], ["userEmail", "span"], ["signOutLink", "a"]]) {
+    made[id] = document.createElement(tag);
+    made[id].id = id;
+    document.body.append(made[id]);
+  }
+  globalThis.document = document;
+  try {
+    for (const logout_url of ["javascript:alert(1)", "data:text/html,x", "ftp://x"]) {
+      updateShell({ status: { user: { email: "a@example.com" }, logout_url }, jobs: [], stale: [], errors: {} });
+      assert.equal(made.signOutLink.hidden, true, logout_url);
+      assert.equal(made.signOutLink.getAttribute("href"), null, logout_url);
+    }
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});
+
 test("polling stops for good once the session has ended", async () => {
   const listeners = new Map();
   const windowObject = {

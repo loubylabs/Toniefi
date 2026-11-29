@@ -2907,6 +2907,7 @@ img.collection-detail-cover {
 
 .settings-screen > .screen-heading,
 .settings-screen > .stale-notice,
+.user-settings,
 .disclosure-settings {
   grid-column: 1 / -1;
 }
@@ -4332,6 +4333,7 @@ img.collection-detail-cover {
 
   .settings-screen > .screen-heading,
   .settings-screen > .stale-notice,
+  .user-settings,
   .disclosure-settings {
     grid-column: auto;
   }

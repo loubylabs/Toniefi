@@ -375,6 +375,104 @@ test("Settings facts hide the library path and show storage in multi-user mode",
 });
 
 
+function renderSettingsWith(extra) {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  const status = {
+    build: "bd9d91b",
+    credentials: { configured: true, source: "saved", username: "me@example.com" },
+    tonie_limit_seconds: 5400,
+    usable_limit_seconds: 5370,
+    tools: {},
+    ...extra,
+  };
+  const refresh = {
+    snapshot: { status },
+    subscribe: () => () => {},
+    request: async () => ({ status, stale: [], errors: {} }),
+  };
+  try {
+    createSettingsScreen({ request: async () => ({}), refresh })({
+      workspace,
+      signal: new AbortController().signal,
+    });
+    const nodes = descendants(workspace);
+    return {
+      nodes,
+      text: textOf(workspace),
+      section: nodes.find((node) => node.className === "settings-section user-settings"),
+      signOut: nodes.find((node) => node.tagName === "A" && node.textContent === "Sign out"),
+    };
+  } finally {
+    globalThis.document = originalDocument;
+  }
+}
+
+
+const PLAIN = /stored as plain text in TonieFi's local SQLite database/;
+const PLAIN_FORM = /stored as plain text in the local SQLite database\. Protect access/;
+
+
+test("Settings leads with an Account block in multi-user mode", () => {
+  const view = renderSettingsWith({
+    user: { email: "a@example.com" },
+    logout_url: "https://proxy.example.com/logout",
+    library_dir: null,
+  });
+  assert.equal(view.section.hidden, false);
+  assert.match(textOf(view.section), /a@example\.com/);
+  assert.equal(view.signOut.attributes.get("href"), "https://proxy.example.com/logout");
+  const sections = view.nodes.filter((node) => String(node.className).startsWith("settings-section "));
+  assert.equal(sections[0], view.section);
+});
+
+
+test("the Account block shows the email only without a usable logout URL", () => {
+  for (const logout_url of [null, "javascript:alert(1)"]) {
+    const view = renderSettingsWith({ user: { email: "a@example.com" }, logout_url, library_dir: null });
+    assert.match(textOf(view.section), /a@example\.com/);
+    assert.equal(view.signOut, undefined);
+  }
+});
+
+
+test("home Settings has no Account block", () => {
+  const view = renderSettingsWith({ user: null, logout_url: null, library_dir: "/library" });
+  assert.equal(view.section.hidden, true);
+  assert.equal(textOf(view.section), "");
+  assert.equal(view.signOut, undefined);
+});
+
+
+test("Settings says the password is encrypted in multi-user mode and plain text at home", () => {
+  const hosted = renderSettingsWith({ user: { email: "a@example.com" }, library_dir: null });
+  assert.match(hosted.text, /Your myTonies password is stored encrypted on this server\. Only you can use it\./);
+  assert.match(hosted.text, /Your myTonies password is stored encrypted on this server\./);
+  assert.doesNotMatch(hosted.text, PLAIN);
+  assert.doesNotMatch(hosted.text, PLAIN_FORM);
+
+  const home = renderSettingsWith({ user: null, library_dir: "/library" });
+  assert.match(home.text, PLAIN);
+  assert.match(home.text, PLAIN_FORM);
+  assert.doesNotMatch(home.text, /stored encrypted/);
+});
+
+
+test("credentialView words the saved-credentials line by mode", () => {
+  const saved = { configured: true, source: "saved", username: "x" };
+  assert.equal(
+    credentialView(saved, null, true).explanation,
+    "Your myTonies password is stored encrypted on this server.",
+  );
+  assert.match(credentialView(saved).explanation, PLAIN);
+});
+
+
 test("the session-ended state replaces the workspace and Reload reloads", () => {
   const originalDocument = globalThis.document;
   globalThis.document = {

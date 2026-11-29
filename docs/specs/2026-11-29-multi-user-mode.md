@@ -234,7 +234,12 @@ mode.
 
 Front end, smallest change that makes the mode usable:
 
-- The sidebar shows the signed-in email and a "Sign out" link when `user` is set.
+- The sidebar shows the signed-in email and a "Sign out" link when `user` is set. Settings also
+  opens with an Account section showing the same email and link, because the sidebar is hidden on a
+  phone and the Account section is how a phone user signs out. The link renders only when
+  `logout_url` is an `http:` or `https:` URL; startup refuses any other `TONIEFI_LOGOUT_URL`.
+- In multi-user mode Settings says the saved myTonies password is stored encrypted, not as plain
+  text.
 - Settings shows a storage line ("3.2 GB of 20 GB used") when `storage` is set, and hides the
   library-path row when `library_dir` is `null`.
 - Any API `401` shows one full-page "Your session ended. Reload to sign in again." state instead
