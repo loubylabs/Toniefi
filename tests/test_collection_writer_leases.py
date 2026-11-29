@@ -44,10 +44,7 @@ class ObservableRLock:
 
 @pytest.fixture
 def isolated_writer(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
@@ -73,10 +70,7 @@ def isolated_writer(monkeypatch, tmp_path):
         })
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     yield slug
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def confirmed_payload(slug: str) -> dict:
@@ -138,7 +132,7 @@ def assert_writer_does_not_overlap_confirmed_push(
     events,
 ):
     race_checkpoint = threading.Event()
-    monkeypatch.setattr(library, "_manifest_lock", ObservableRLock(race_checkpoint))
+    monkeypatch.setitem(library._library_locks, config.LIBRARY_DIR.resolve(), ObservableRLock(race_checkpoint))
     cloud = PushCloud(events, race_checkpoint, writer_write)
     monkeypatch.setattr(push, "client_from_settings", lambda: cloud)
     payload = confirmed_payload(slug)

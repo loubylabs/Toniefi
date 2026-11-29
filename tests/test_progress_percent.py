@@ -8,7 +8,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     tenant.ensure_dirs()
-    db._local.__dict__.clear()
+    db.close_thread_connections()
 
 
 def fresh(tmp_path, monkeypatch):
@@ -48,7 +48,7 @@ def test_the_migration_adds_it_to_an_older_database(tmp_path, monkeypatch):
     old.commit()
     old.close()
 
-    db._local.__dict__.clear()
+    db.close_thread_connections()
     db.init()
     columns = {row[1] for row in db.connect().execute("PRAGMA table_info(jobs)")}
     assert "progress_percent" in columns

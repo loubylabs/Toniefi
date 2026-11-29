@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -61,15 +62,33 @@ EMPTY_PLAYLIST_PICKS_MIGRATION = "2026-08-29-empty-playlist-picks"
 JOB_PROGRESS_PERCENT_MIGRATION = "2026-08-29-job-progress-percent"
 
 
+def _thread_connections() -> dict[Path, sqlite3.Connection]:
+    conns = getattr(_local, "conns", None)
+    if conns is None:
+        conns = _local.conns = {}
+    return conns
+
+
 def connect() -> sqlite3.Connection:
-    conn = getattr(_local, "conn", None)
+    """The calling thread's connection to the current user's database."""
+    path = tenant.db_path()
+    conns = _thread_connections()
+    conn = conns.get(path)
     if conn is None:
         tenant.ensure_dirs()
-        conn = sqlite3.connect(tenant.db_path(), timeout=30, check_same_thread=False)
+        conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
-        _local.conn = conn
+        conns[path] = conn
     return conn
+
+
+def close_thread_connections() -> None:
+    """Close and forget every connection the calling thread holds."""
+    conns = _thread_connections()
+    while conns:
+        _, conn = conns.popitem()
+        conn.close()
 
 
 def init() -> None:

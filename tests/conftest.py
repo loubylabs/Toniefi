@@ -13,23 +13,16 @@ from app import config, db, ingest, main, podcast
 Answer = Callable[[httpx.Request], httpx.Response]
 
 
-def _drop_cached_connection() -> None:
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
-
-
 @pytest.fixture(autouse=True)
 def _isolated_database(monkeypatch, tmp_path):
-    _drop_cached_connection()
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", None)
     monkeypatch.setattr(config, "AUTH_JWKS_URL", "")
     yield
-    _drop_cached_connection()
+    db.close_thread_connections()
 
 
 def reply(body: str | bytes = b"", status: int = 200, content_type: str = "text/html") -> Answer:

@@ -813,9 +813,10 @@ def lease_is_free() -> bool:
     acquired: list[bool] = []
 
     def probe() -> None:
-        acquired.append(library._manifest_lock.acquire(blocking=False))
+        lock = library._library_lock()
+        acquired.append(lock.acquire(blocking=False))
         if acquired[0]:
-            library._manifest_lock.release()
+            lock.release()
 
     thread = threading.Thread(target=probe)
     thread.start()

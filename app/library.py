@@ -47,7 +47,18 @@ PRIVATE_LIBRARY_PREFIXES = (
     BACKUP_STAGE_PREFIX,
     SLUG_RESERVATION_PREFIX,
 )
-_manifest_lock = threading.RLock()
+_library_locks: dict[Path, threading.RLock] = {}
+_library_locks_guard = threading.Lock()
+
+
+def _library_lock() -> threading.RLock:
+    """The re-entrant manifest lock for the current user's library root."""
+    root = tenant.library_dir().resolve()
+    with _library_locks_guard:
+        lock = _library_locks.get(root)
+        if lock is None:
+            lock = _library_locks[root] = threading.RLock()
+        return lock
 
 
 @dataclass(frozen=True)
@@ -67,7 +78,7 @@ class InvalidPublicCollectionSlug(Exception):
 @contextmanager
 def collection_lease():
     """Hold the canonical manifest lock across a multi-system operation."""
-    with _manifest_lock:
+    with _library_lock():
         yield
 
 
@@ -265,7 +276,7 @@ def _write_stage_marker(path: Path, marker: dict[str, Any]) -> None:
 
 
 def find_published_stage(identity: str) -> dict[str, Any] | None:
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         for path in tenant.library_dir().iterdir():
             if not path.is_dir() or path.name.startswith("."):
@@ -288,7 +299,7 @@ def begin_collection_stage(
     restart: bool = False,
 ) -> CollectionStage:
     """Create or resume one hidden collection with a stable final slug."""
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         published = find_published_stage(identity)
         if published:
@@ -352,7 +363,7 @@ def _create_collection_stage(
 
 
 def collection_stage(identity: str, refresh: bool = False) -> dict[str, Any] | None:
-    with _manifest_lock:
+    with _library_lock():
         published = find_published_stage(identity)
         if published:
             return published
@@ -365,7 +376,7 @@ def collection_stage(identity: str, refresh: bool = False) -> dict[str, Any] | N
 
 def collection_stage_ready(identity: str) -> bool:
     """Report whether extraction reached its durable completion checkpoint."""
-    with _manifest_lock:
+    with _library_lock():
         if find_published_stage(identity):
             return True
         path = _collection_stage_path(identity)
@@ -379,7 +390,7 @@ def collection_stage_ready(identity: str) -> bool:
 
 def complete_collection_stage(identity: str) -> dict[str, Any]:
     """Checkpoint a complete extraction before Forge may consume it."""
-    with _manifest_lock:
+    with _library_lock():
         path = _collection_stage_path(identity)
         marker = _stage_marker(path)
         if not path.is_dir() or marker.get("identity") != identity:
@@ -391,7 +402,7 @@ def complete_collection_stage(identity: str) -> dict[str, Any]:
 
 
 def rescan_collection_stage(identity: str) -> dict[str, Any]:
-    with _manifest_lock:
+    with _library_lock():
         path = _collection_stage_path(identity)
         marker = _stage_marker(path)
         if marker.get("identity") != identity:
@@ -400,7 +411,7 @@ def rescan_collection_stage(identity: str) -> dict[str, Any]:
 
 
 def discard_collection_stage(identity: str) -> None:
-    with _manifest_lock:
+    with _library_lock():
         path = _collection_stage_path(identity)
         marker = _stage_marker(path)
         shutil.rmtree(path, ignore_errors=True)
@@ -413,7 +424,7 @@ def discard_collection_stage(identity: str) -> None:
 
 def sweep_collection_stages(referenced_identities: set[str]) -> None:
     """Remove hidden extracted collections that no resumable job owns."""
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         for path in tenant.library_dir().glob(f"{COLLECTION_STAGE_PREFIX}*"):
             if not path.is_dir():
@@ -430,7 +441,7 @@ def sweep_collection_stages(referenced_identities: set[str]) -> None:
 
 def create_replacement_stage(slug: str, identity: str) -> Path:
     """Copy one visible collection to hidden same-filesystem Forge input."""
-    with _manifest_lock:
+    with _library_lock():
         recover_collection_publications()
         source = _public_collection_path(slug)
         if not source.is_dir():
@@ -450,7 +461,7 @@ def create_replacement_stage(slug: str, identity: str) -> Path:
 
 def create_forge_stage_from_collection_stage(collection_identity: str, forge_identity: str) -> Path:
     """Copy immutable extracted staging into a disposable Forge workspace."""
-    with _manifest_lock:
+    with _library_lock():
         if not collection_stage_ready(collection_identity):
             raise RuntimeError("The staged collection extraction is not complete.")
         source_manifest = collection_stage(collection_identity)
@@ -477,7 +488,7 @@ def publish_forged_collection_stage(
     forge_identity: str,
 ) -> dict[str, Any]:
     """Atomically publish complete prepared output and retire extracted staging."""
-    with _manifest_lock:
+    with _library_lock():
         published = find_published_stage(collection_identity)
         if published:
             shutil.rmtree(stage, ignore_errors=True)
@@ -510,7 +521,7 @@ def publish_forged_collection_stage(
 
 def publish_replacement(slug: str, stage: Path, identity: str) -> dict[str, Any]:
     """Publish a complete replacement with rollback if the second rename fails."""
-    with _manifest_lock:
+    with _library_lock():
         visible = _public_collection_path(slug)
         stage = stage.resolve()
         if stage != _forge_stage_path(identity).resolve():
@@ -539,7 +550,7 @@ def publish_replacement(slug: str, stage: Path, identity: str) -> dict[str, Any]
 
 def completed_forge(slug: str) -> dict[str, Any] | None:
     """Return a forged collection, whose preparation stage is terminal."""
-    with _manifest_lock:
+    with _library_lock():
         manifest = get(slug)
         if manifest and manifest.get("stage") == "forged":
             return manifest
@@ -548,7 +559,7 @@ def completed_forge(slug: str) -> dict[str, Any] | None:
 
 def recover_collection_publications() -> None:
     """Finish or roll back interrupted same-filesystem collection swaps."""
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         for visible in list(tenant.library_dir().iterdir()):
             if not visible.is_dir() or visible.name.startswith("."):
@@ -612,7 +623,7 @@ def recover_collection_publications() -> None:
 
 
 def create(title: str, source: str = "", extra: dict[str, Any] | None = None) -> str:
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         identity = f"direct-{uuid4().hex}"
         slug = _reserve_final_slug(title, identity)
@@ -674,7 +685,7 @@ def rescan(slug: str) -> dict[str, Any]:
     up here -- Toniefi never assumes it is the only thing writing to the
     library.
     """
-    with _manifest_lock:
+    with _library_lock():
         path = _public_collection_path(slug)
         manifest = _rescan_path(path, slug)
         return manifest
@@ -728,7 +739,7 @@ def _get_at_path(path: Path, slug: str, refresh: bool = False) -> dict[str, Any]
 
 
 def get_at_path(path: Path, refresh: bool = False) -> dict[str, Any]:
-    with _manifest_lock:
+    with _library_lock():
         manifest = _read_manifest(path)
         slug = manifest.get("slug") or path.name
         return _get_at_path(path, slug, refresh=refresh)
@@ -737,7 +748,7 @@ def get_at_path(path: Path, refresh: bool = False) -> dict[str, Any]:
 # -------------------------------------------------------------------- reads
 
 def get(slug: str, refresh: bool = False) -> dict[str, Any] | None:
-    with _manifest_lock:
+    with _library_lock():
         path = _public_collection_path(slug)
         if not path.is_dir():
             return None
@@ -791,7 +802,7 @@ def _decorate(slug: str, path: Path, manifest: dict[str, Any]) -> dict[str, Any]
 
 
 def list_all() -> list[dict[str, Any]]:
-    with _manifest_lock:
+    with _library_lock():
         tenant.ensure_dirs()
         out = []
         for path in sorted(tenant.library_dir().iterdir()):
@@ -828,7 +839,7 @@ def plan(slug: str, limit: int | None = None) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------ mutation
 
 def _mutate(slug: str, fn) -> dict[str, Any]:
-    with _manifest_lock:
+    with _library_lock():
         path = _public_collection_path(slug)
         manifest = _read_manifest(path)
         fn(manifest)
@@ -837,7 +848,7 @@ def _mutate(slug: str, fn) -> dict[str, Any]:
 
 
 def mutate_at_path(path: Path, fn) -> dict[str, Any]:
-    with _manifest_lock:
+    with _library_lock():
         manifest = _read_manifest(path)
         fn(manifest)
         _write_manifest(path, manifest)
@@ -912,7 +923,7 @@ def reorder(slug: str, names: list[str]) -> dict[str, Any]:
 
 
 def delete_track(slug: str, name: str) -> dict[str, Any]:
-    with _manifest_lock:
+    with _library_lock():
         path = _public_collection_path(slug)
         target = path / name
         if target.parent != path:
@@ -926,7 +937,7 @@ def delete_track(slug: str, name: str) -> dict[str, Any]:
 
 
 def delete(slug: str) -> None:
-    with _manifest_lock:
+    with _library_lock():
         shutil.rmtree(_public_collection_path(slug))
 
 
@@ -972,7 +983,7 @@ def download_entries(slug: str) -> list[archive.Member]:
     reason to refuse the rest of the story. Such a track leaves the archived
     manifest too, so the index keeps describing exactly what is in the archive.
     """
-    with _manifest_lock:
+    with _library_lock():
         if get(slug) is None:
             raise FileNotFoundError(f"No such collection: {slug}")
         base = _public_collection_path(slug)

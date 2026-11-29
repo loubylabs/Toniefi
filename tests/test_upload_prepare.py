@@ -19,19 +19,13 @@ def client() -> TestClient:
 
 @pytest.fixture
 def isolated_db(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     db.init()
     yield tmp_path
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def upload_payload(stage: str) -> dict:
@@ -89,7 +83,7 @@ def capture_sweep_errors(errors):
 
 
 def test_upload_endpoint_stages_the_whole_selection_as_one_job(client, isolated_db, monkeypatch):
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     response = client.post(
         "/api/uploads/prepare",
         files=[
@@ -143,7 +137,7 @@ def test_worker_startup_sweeps_only_expired_owned_upload_staging(monkeypatch, is
     unrelated = tenant.upload_stage_dir() / "upload-unrelated"
     unrelated.mkdir()
     (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     monkeypatch.setattr(config, "WORKER_THREADS", 0)
     jobs._stop.clear()
 
@@ -198,7 +192,7 @@ def test_restart_renews_only_newly_interrupted_upload_staging_before_sweep(
     )
     db.update_job(interrupted, status="running")
     db.update_job(historical, status="failed", error="older failure")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     monkeypatch.setattr(config, "WORKER_THREADS", 0)
     jobs._stop.clear()
 
@@ -219,7 +213,7 @@ def test_restart_renews_only_newly_interrupted_upload_staging_before_sweep(
 
 def test_concurrent_sweep_cannot_remove_a_leased_old_stage(monkeypatch, isolated_db):
     now = 2_000_000
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     _, stage = jobs.create_upload_stage()
     (stage / STAGE_MARKER).write_text(
         json.dumps({"retained_at": now - (24 * 60 * 60) - 1}),
@@ -240,7 +234,7 @@ def test_sweep_rechecks_upload_job_ownership_after_stage_discovery(
     isolated_db,
 ):
     now = 2_000_000
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     stage_name, stage = jobs.create_upload_stage()
     (stage / STAGE_MARKER).write_text(
         json.dumps({"retained_at": now - (24 * 60 * 60) - 1}),
@@ -284,7 +278,7 @@ def test_sweep_rechecks_retry_job_ownership_after_stage_discovery(
         upload_payload(stage.name),
     )
     db.update_job(failed_id, status="failed", error="Forge unavailable")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     discovered, resume = pause_sweep_after_discovery(monkeypatch, stage)
     sweep_errors = []
     sweep = threading.Thread(target=capture_sweep_errors, args=(sweep_errors,))
@@ -309,7 +303,7 @@ def test_sweep_removes_expired_unleased_unreferenced_owned_stage(
 ):
     now = 2_000_000
     stage = owned_stage("upload-expired-unowned", now - (24 * 60 * 60) - 1)
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
 
     jobs.sweep_upload_staging()
 
@@ -323,7 +317,7 @@ def test_upload_endpoint_sweeps_expired_staging_before_accepting_a_batch(
 ):
     now = 2_000_000
     expired = owned_stage("upload-expired", now - (24 * 60 * 60) - 1)
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
 
     response = client.post(
         "/api/uploads/prepare",
@@ -347,7 +341,7 @@ def test_upload_stream_renews_the_stage_heartbeat_for_each_chunk(
         tick += 1
         return current
 
-    monkeypatch.setattr(jobs, "_now", clock, raising=False)
+    monkeypatch.setattr(jobs, "_now", clock)
     response = client.post(
         "/api/uploads/prepare",
         files=[("files", ("story.mp3", b"x" * (2 * 1024 * 1024 + 1), "audio/mpeg"))],
@@ -393,7 +387,7 @@ def test_upload_failure_releases_and_removes_its_pre_job_stage(
         json.dumps({"retained_at": 1_000_000}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     jobs.sweep_upload_staging()
     assert not stage.exists()
 
@@ -417,7 +411,7 @@ def test_upload_endpoint_rejects_total_bytes_over_the_limit_and_removes_staging(
     isolated_db,
     monkeypatch,
 ):
-    monkeypatch.setattr(jobs, "UPLOAD_MAX_BYTES", 5, raising=False)
+    monkeypatch.setattr(jobs, "UPLOAD_MAX_BYTES", 5)
 
     response = client.post(
         "/api/uploads/prepare",
@@ -563,7 +557,7 @@ def test_upload_failure_refreshes_the_24_hour_staging_retention_clock(monkeypatc
     (stage / "000.mp3").write_bytes(b"one")
     (stage / "001.mp3").write_bytes(b"two")
     payload = upload_payload(stage.name)
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     monkeypatch.setattr(jobs.db, "update_job", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         jobs.ingest,

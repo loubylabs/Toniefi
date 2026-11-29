@@ -341,10 +341,7 @@ def test_an_episode_link_whose_title_is_not_found_ticks_everything(web, monkeypa
 
 @pytest.fixture
 def isolated_library(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
@@ -352,10 +349,7 @@ def isolated_library(monkeypatch, tmp_path):
     db.init()
     monkeypatch.setattr(audio, "duration_seconds", lambda path: 10)
     yield
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def serve_stories(web) -> None:

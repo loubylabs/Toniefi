@@ -81,10 +81,7 @@ def test_playlist_preview_reports_what_yt_dlp_complained_about(flat_playlist):
 
 @pytest.fixture
 def isolated_library(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
@@ -92,10 +89,7 @@ def isolated_library(monkeypatch, tmp_path):
     db.init()
     monkeypatch.setattr(audio, "duration_seconds", lambda path: 10)
     yield
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 @pytest.fixture

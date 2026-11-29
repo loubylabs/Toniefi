@@ -44,10 +44,7 @@ class ObservableRLock:
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
@@ -67,10 +64,7 @@ def isolated(monkeypatch, tmp_path):
     ]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     yield slug
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def batch_body(slug: str) -> dict:
@@ -680,7 +674,7 @@ def test_collection_lease_blocks_local_mutation_from_remote_read_through_upload(
 
     cloud = PausedCloud()
     monkeypatch.setattr(push, "client_from_settings", lambda: cloud)
-    monkeypatch.setattr(library, "_manifest_lock", ObservableRLock(mutation_contended))
+    monkeypatch.setitem(library._library_locks, config.LIBRARY_DIR.resolve(), ObservableRLock(mutation_contended))
     payload = {**body["assignments"][0], "replace": True}
 
     def run_push():

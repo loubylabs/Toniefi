@@ -17,19 +17,13 @@ def client() -> TestClient:
 
 @pytest.fixture
 def isolated_db(monkeypatch, tmp_path):
-    conn = getattr(db._local, "conn", None)
-    if conn is not None:
-        conn.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     db.init()
     yield
-    conn = getattr(db._local, "conn", None)
-    if conn is not None:
-        conn.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def test_prepare_extracts_checkpoints_then_forges(monkeypatch):

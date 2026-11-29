@@ -1,0 +1,65 @@
+"""Two users in one process never see each other's database, library, or lock."""
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from app import config, db, library, tenant
+
+
+@pytest.fixture
+def two_users(monkeypatch):
+    monkeypatch.setattr(config, "AUTH_JWKS_URL", "https://idp.test/jwks")
+    users = tenant.user_for("ann@example.com"), tenant.user_for("bob@example.com")
+    for user in users:
+        with tenant.use(user):
+            tenant.ensure_dirs()
+            db.init()
+    return users
+
+
+def test_each_user_has_their_own_job_ids(two_users):
+    ann, bob = two_users
+    with tenant.use(ann):
+        a = db.create_job("prepare_url", "A", {})
+    with tenant.use(bob):
+        b = db.create_job("prepare_url", "B", {})
+    assert a == b == 1
+    with tenant.use(bob):
+        assert db.get_job(1)["label"] == "B"
+
+
+def test_settings_stars_and_credentials_do_not_cross(two_users):
+    ann, bob = two_users
+    with tenant.use(ann):
+        db.replace_credentials("ann-tonies", "pw")
+        db.set_stars("slug", ["a.mp3"], True)
+    with tenant.use(bob):
+        assert db.get_credentials() == ("", "")
+        assert db.starred_chapters() == {}
+
+
+def test_collections_do_not_cross(two_users):
+    ann, bob = two_users
+    with tenant.use(ann):
+        slug = library.create("Ann's story")
+    with tenant.use(bob):
+        assert library.list_all() == []
+        assert library.get(slug) is None
+    assert (config.LIBRARY_DIR / ann.id / slug).is_dir()
+
+
+def test_one_users_library_lock_does_not_block_another(two_users):
+    ann, bob = two_users
+    with tenant.use(ann):
+        with library.collection_lease():
+            done = threading.Event()
+
+            def read_bob():
+                with tenant.use(bob):
+                    library.list_all()
+                done.set()
+
+            threading.Thread(target=read_bob, daemon=True).start()
+            assert done.wait(2)
