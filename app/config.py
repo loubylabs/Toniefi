@@ -91,10 +91,25 @@ class ConfigError(RuntimeError):
 
 
 def theme_color() -> str | None:
-    """The `theme_color` in the theme folder's theme.json, or None. Assumes validate() passed."""
-    if THEME_DIR is None or not (THEME_DIR / "theme.json").is_file():
+    """The validated `theme_color` in the theme folder's theme.json, or None if there is none.
+
+    Raises ConfigError for a theme.json that is not a JSON object or whose
+    colour is not # plus six hex digits. The one reader, so nothing unchecked
+    can reach the page.
+    """
+    path = THEME_DIR / "theme.json" if THEME_DIR is not None else None
+    if path is None or not path.exists():
         return None
-    return json.loads((THEME_DIR / "theme.json").read_text()).get("theme_color")
+    try:
+        settings = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"theme.json is not readable JSON ({exc})") from exc
+    if not isinstance(settings, dict):
+        raise ConfigError("theme.json must be a JSON object")
+    color = settings.get("theme_color")
+    if color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+        raise ConfigError("theme.json theme_color must be # followed by six hex digits")
+    return color
 
 
 def _validate_theme() -> None:
@@ -105,17 +120,11 @@ def _validate_theme() -> None:
         problem = f"{THEME_DIR} is not a directory"
     elif not (THEME_DIR / "theme.css").is_file():
         problem = f"{THEME_DIR} has no theme.css"
-    elif (THEME_DIR / "theme.json").exists():
+    else:
         try:
-            settings = json.loads((THEME_DIR / "theme.json").read_text())
-        except (OSError, ValueError) as exc:
-            problem = f"theme.json is not readable JSON ({exc})"
-        else:
-            color = settings.get("theme_color") if isinstance(settings, dict) else None
-            if not isinstance(settings, dict):
-                problem = "theme.json must be a JSON object"
-            elif color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
-                problem = "theme.json theme_color must be # followed by six hex digits"
+            theme_color()
+        except ConfigError as exc:
+            problem = str(exc)
     if problem:
         raise ConfigError(f"TONIEFI_THEME_DIR is not usable: {problem}.")
 

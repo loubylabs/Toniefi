@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -122,13 +123,48 @@ def test_startup_accepts_a_good_theme_folder(tmp_path, monkeypatch):
     config.validate()
 
 
-def test_a_path_out_of_the_theme_folder_is_refused(client, tmp_path, monkeypatch):
-    theme_folder(tmp_path, monkeypatch)
-    (tmp_path / "secret.txt").write_text("secret")
-    for path in ("/theme/..%2fsecret.txt", "/theme/%2e%2e/secret.txt", "/theme/../secret.txt"):
-        response = client.get(path)
-        assert response.status_code == 404
-        assert "secret" not in response.text
+def raw_get(client, raw_path: bytes):
+    """Send the path as given, so encoded dots and slashes reach the handler un-normalised."""
+    return client.get(httpx.URL("http://testserver", raw_path=raw_path))
+
+
+def test_only_files_inside_the_theme_folder_are_served(client, tmp_path, monkeypatch):
+    folder = theme_folder(tmp_path, monkeypatch, **{"fonts__x.woff2": "font-bytes"})
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("secret")
+    (folder / "link.txt").symlink_to(outside / "secret.txt")
+    (folder / "linkdir").symlink_to(outside, target_is_directory=True)
+
+    assert raw_get(client, b"/theme/fonts/x.woff2").status_code == 200  # the route is live
+
+    refused = [
+        b"/theme/link.txt",
+        b"/theme/linkdir/secret.txt",
+        b"/theme/fonts",
+        b"/theme/",
+        b"/theme//etc/passwd",
+        b"/theme/%2fetc%2fpasswd",
+        b"/theme/..%2f..%2fREADME.md",
+        b"/theme/..%2foutside%2fsecret.txt",
+        b"/theme/%2e%2e/outside/secret.txt",
+        b"/theme/a%00b",
+    ]
+    for raw in refused:
+        response = raw_get(client, raw)
+        assert response.status_code == 404, raw
+        assert "secret" not in response.text, raw
+
+
+def test_a_theme_json_broken_after_startup_leaves_the_bundled_colour(client, tmp_path, monkeypatch, caplog):
+    folder = theme_folder(tmp_path, monkeypatch, **{"theme.json": '{"theme_color": "#112233"}'})
+    config.validate()
+    (folder / "theme.json").write_text('{"theme_color": "\\"><script>"}')
+    response = client.get("/")
+    assert response.status_code == 200
+    assert THEME_COLOR_META in response.text
+    assert "<script>" not in response.text
+    assert "Ignoring the theme colour" in caplog.text
 
 
 def test_multi_user_theme_needs_a_token(tmp_path, monkeypatch):

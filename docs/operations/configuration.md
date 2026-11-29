@@ -74,7 +74,8 @@ whose optional `theme_color` is `#` plus six hex digits.
 | anything else | Served as a static file under `/theme/`, so `theme.css` can reference `fonts/x.woff2` |
 
 The folder is checked at startup. Files are read on each request, so editing `theme.css` takes
-effect on the next page load.
+effect on the next page load. A `theme.json` that is edited into something invalid while the app
+runs is ignored, with a logged warning, until it is fixed; the bundled colour is used meanwhile.
 
 ## Multi-user settings
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import logging
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 from . import archive, audio, auth, config, db, ingest, jobs, library, music, podcast, push, quota, tenant, tonie_history, tonies, version
 
 STATIC_DIR = Path(__file__).parent / "static"
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -962,7 +964,11 @@ def shell_document() -> Response:
     html = replace_once(html, stylesheet, stylesheet + '\n  <link rel="stylesheet" href="/theme/theme.css">')
     if (theme / "favicon.svg").is_file():
         html = replace_once(html, 'href="/static/favicon.svg"', 'href="/theme/favicon.svg"')
-    color = config.theme_color()
+    try:
+        color = config.theme_color()
+    except config.ConfigError as exc:
+        log.warning("Ignoring the theme colour until theme.json is fixed: %s", exc)
+        color = None
     if color:
         html = replace_once(html, '<meta name="theme-color" content="#0b2a20">', f'<meta name="theme-color" content="{color}">')
     return HTMLResponse(html, headers=REVALIDATE)
@@ -973,9 +979,13 @@ def theme_file(path: str) -> FileResponse:
     theme = config.THEME_DIR
     if theme is None:
         raise HTTPException(status_code=404)
-    root = theme.resolve()
-    target = (root / path).resolve()
-    if not target.is_relative_to(root) or not target.is_file():
+    try:
+        root = theme.resolve()
+        target = (root / path).resolve()
+        found = target.is_relative_to(root) and target.is_file()
+    except (ValueError, OSError):
+        found = False
+    if not found:
         raise HTTPException(status_code=404)
     return FileResponse(target, headers=REVALIDATE)
 
