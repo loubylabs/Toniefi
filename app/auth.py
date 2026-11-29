@@ -1,0 +1,163 @@
+"""Who a request belongs to, in multi-user mode.
+
+An identity proxy in front of the app signs a short-lived token per request
+and passes it in a configured header. IdentityMiddleware verifies that token
+against the proxy's published keys and makes its `email` the current user for
+the rest of the request. Home mode passes every request through untouched.
+
+This is pure ASGI on purpose: the user is set in the request's own task, so it
+is copied into the thread that runs a sync route and covers the /static mount.
+"""
+from __future__ import annotations
+
+import threading
+import time
+
+import httpx
+import jwt
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.responses import JSONResponse
+
+from . import config, jobs, tenant
+
+# Asymmetric only, and always this list: the token never chooses its algorithm.
+ALGORITHMS = ["RS256", "ES256"]
+# An unknown key id refetches the key set at most this often.
+REFETCH_SECONDS = 60.0
+FETCH_TIMEOUT_SECONDS = 10.0
+
+SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+
+SIGN_IN_REQUIRED = {"detail": "Sign in required."}
+CROSS_SITE_REFUSED = {"detail": "Cross-site request refused."}
+
+
+class Rejected(Exception):
+    """The token does not prove who the caller is. Never says which check failed."""
+
+
+_keys: dict[str, jwt.PyJWK] = {}
+_last_fetch: float | None = None
+_keys_lock = threading.Lock()
+
+
+def fetch_jwks() -> dict:
+    response = httpx.get(config.AUTH_JWKS_URL, timeout=FETCH_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    return response.json()
+
+
+def reset_keys() -> None:
+    global _last_fetch
+    with _keys_lock:
+        _keys.clear()
+        _last_fetch = None
+
+
+def _usable_keys(jwks: dict) -> dict[str, jwt.PyJWK]:
+    """The signing keys in a key set that have an id and an allowed algorithm."""
+    keys: dict[str, jwt.PyJWK] = {}
+    for entry in jwks.get("keys", []) if isinstance(jwks, dict) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("kid"), str):
+            continue
+        if entry.get("use", "sig") != "sig":
+            continue
+        try:
+            key = jwt.PyJWK(entry)
+        except (jwt.PyJWTError, ValueError, TypeError):
+            continue
+        if key.algorithm_name in ALGORITHMS:
+            keys[entry["kid"]] = key
+    return keys
+
+
+def _key_for(kid: str) -> jwt.PyJWK:
+    """A cached key by id; an unknown id refetches the set, at most once a minute.
+
+    The throttle only applies once a fetch has produced keys, so a proxy that
+    was unreachable at first sign-in is retried on the next request.
+    """
+    global _last_fetch
+    with _keys_lock:
+        key = _keys.get(kid)
+        if key is not None:
+            return key
+        now = time.monotonic()
+        if _keys and _last_fetch is not None and now - _last_fetch < REFETCH_SECONDS:
+            raise Rejected
+        _last_fetch = now
+        try:
+            fetched = _usable_keys(fetch_jwks())
+        except Exception as exc:
+            raise Rejected from exc
+        _keys.clear()
+        _keys.update(fetched)
+        key = _keys.get(kid)
+        if key is None:
+            raise Rejected
+        return key
+
+
+def verify(token: str) -> str:
+    """The caller's email from a valid token, lower-cased; otherwise Rejected."""
+    try:
+        header = jwt.get_unverified_header(token)
+    except jwt.PyJWTError as exc:
+        raise Rejected from exc
+    kid = header.get("kid")
+    if header.get("alg") not in ALGORITHMS or not isinstance(kid, str):
+        raise Rejected
+    key = _key_for(kid)
+    try:
+        claims = jwt.decode(
+            token,
+            key,
+            algorithms=ALGORITHMS,
+            audience=config.AUTH_AUDIENCE,
+            issuer=config.AUTH_ISSUER,
+            options={"require": ["exp", "iss", "aud"]},
+        )
+    except jwt.PyJWTError as exc:
+        raise Rejected from exc
+    email = claims.get("email")
+    if not isinstance(email, str) or not email.strip():
+        raise Rejected
+    return email.strip().lower()
+
+
+class IdentityMiddleware:
+    """Set the current user from the proxy's token, or refuse the request."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not tenant.multi_user():
+            await self.app(scope, receive, send)
+            return
+        method = scope["method"]
+        if method in ("GET", "HEAD") and scope["path"] == "/healthz":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if method not in SAFE_METHODS and any(
+            origin != config.PUBLIC_ORIGIN for origin in headers.getlist("origin")
+        ):
+            await JSONResponse(CROSS_SITE_REFUSED, status_code=403)(scope, receive, send)
+            return
+        tokens = headers.getlist(config.AUTH_HEADER)
+        try:
+            if len(tokens) != 1:
+                raise Rejected
+            email = await run_in_threadpool(verify, tokens[0])
+        except Rejected:
+            await JSONResponse(SIGN_IN_REQUIRED, status_code=401)(scope, receive, send)
+            return
+        user = tenant.user_for(email)
+        await run_in_threadpool(jobs.ensure_user, user)
+        context = tenant.set_current(user)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            tenant.reset_current(context)

@@ -8,7 +8,7 @@ from typing import Callable
 import httpx
 import pytest
 
-from app import config, db, ingest, jobs, main, podcast, tenant
+from app import auth, config, db, ingest, jobs, main, podcast, tenant
 
 Answer = Callable[[httpx.Request], httpx.Response]
 
@@ -31,7 +31,10 @@ def _isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", None)
-    monkeypatch.setattr(config, "AUTH_JWKS_URL", "")
+    for name in ("AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "AUTH_HEADER",
+                 "PUBLIC_ORIGIN", "SECRET_KEY", "LOGOUT_URL"):
+        monkeypatch.setattr(config, name, "")
+    auth.reset_keys()
     yield
     db.close_thread_connections()
 

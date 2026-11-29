@@ -841,6 +841,8 @@ def plan(slug: str, limit: int | None = None) -> list[dict[str, Any]]:
 def _mutate(slug: str, fn) -> dict[str, Any]:
     with _library_lock():
         path = _public_collection_path(slug)
+        if not path.is_dir():
+            raise FileNotFoundError(f"No collection named {slug}.")
         manifest = _read_manifest(path)
         fn(manifest)
         _write_manifest(path, manifest)

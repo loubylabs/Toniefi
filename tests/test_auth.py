@@ -1,0 +1,270 @@
+"""The identity proxy's token decides who a request belongs to, or it is refused."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+from pathlib import Path
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from fastapi.testclient import TestClient
+from starlette.responses import JSONResponse
+
+from app import auth, config, db, main, tenant
+from tests.multi_user import HEADER, KID, ORIGIN, multi_user_app, new_key
+
+SIGN_IN = {"detail": "Sign in required."}
+CROSS_SITE = {"detail": "Cross-site request refused."}
+
+
+@pytest.fixture
+def mu(monkeypatch):
+    return multi_user_app(monkeypatch)
+
+
+@pytest.fixture
+def spy(mu):
+    """The middleware in front of an app that records every call it receives."""
+    calls: list[str] = []
+
+    async def app(scope, receive, send):
+        calls.append(tenant.current().email)
+        await JSONResponse({"user": tenant.current().email})(scope, receive, send)
+
+    return TestClient(auth.IdentityMiddleware(app)), calls
+
+
+def b64(data: bytes) -> bytes:
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+
+def hs256_signed_with_public_key(mu) -> str:
+    """The classic confusion attack: HMAC keyed with the published RSA key."""
+    secret = mu.key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    head = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": KID}).encode())
+    body = b64(json.dumps(mu.claims_for("ann@example.com")).encode())
+    signature = b64(hmac.new(secret, head + b"." + body, hashlib.sha256).digest())
+    return (head + b"." + body + b"." + signature).decode()
+
+
+def without_email(mu) -> str:
+    claims = mu.claims_for("ann@example.com")
+    del claims["email"]
+    return mu.sign(claims)
+
+
+REJECTED_TOKENS = {
+    "garbage": lambda mu: "not-a-token",
+    "another key": lambda mu: mu.sign(mu.claims_for("ann@example.com"), key=new_key()),
+    "wrong iss": lambda mu: mu.sign(mu.claims_for("ann@example.com", iss="https://other.test")),
+    "wrong aud": lambda mu: mu.sign(mu.claims_for("ann@example.com", aud="someone-else")),
+    "expired": lambda mu: mu.sign(mu.claims_for("ann@example.com", exp=1_000_000)),
+    "no email": without_email,
+    "empty email": lambda mu: mu.sign(mu.claims_for("  ")),
+    "alg none": lambda mu: jwt.encode(mu.claims_for("ann@example.com"), None, algorithm="none",
+                                      headers={"kid": KID}),
+    "hs256 with public key": hs256_signed_with_public_key,
+}
+
+
+def test_no_header_is_401_and_the_app_is_not_called(spy):
+    client, calls = spy
+    response = client.get("/api/status")
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+    assert calls == []
+
+
+@pytest.mark.parametrize("case", REJECTED_TOKENS)
+def test_a_bad_token_is_401_and_the_app_is_not_called(mu, spy, case):
+    client, calls = spy
+    response = client.get("/api/status", headers={HEADER: REJECTED_TOKENS[case](mu)})
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+    assert calls == []
+
+
+def test_two_token_headers_are_401(mu, spy):
+    client, calls = spy
+    token = mu.as_user("ann@example.com")[HEADER]
+    response = client.get("/api/status", headers=[(HEADER, token), (HEADER, token)])
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+    assert calls == []
+
+
+def test_the_real_app_refuses_a_request_with_no_token(mu):
+    response = mu.client.get("/api/status")
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+
+
+def test_a_valid_token_reaches_the_app_as_that_user(mu):
+    response = mu.client.get("/api/status", headers=mu.as_user("Ann@Example.com "))
+    assert response.status_code == 200
+    ann = tenant.user_for("ann@example.com")
+    assert response.json()["library_dir"] == str(config.LIBRARY_DIR / ann.id)
+
+
+def test_the_header_name_matches_in_any_case(mu, monkeypatch):
+    monkeypatch.setattr(config, "AUTH_HEADER", HEADER.upper())
+    response = mu.client.get("/api/status", headers=mu.as_user("ann@example.com"))
+    assert response.status_code == 200
+
+
+def test_an_audience_list_containing_ours_is_accepted(mu):
+    headers = mu.as_user("ann@example.com", aud=["other", config.AUTH_AUDIENCE])
+    assert mu.client.get("/api/status", headers=headers).status_code == 200
+
+
+def test_healthz_answers_without_a_token(mu):
+    response = mu.client.get("/healthz")
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+
+
+def test_a_failed_key_fetch_is_401_and_the_next_request_fetches_again(mu, spy, monkeypatch):
+    client, calls = spy
+    attempts: list[int] = []
+
+    def flaky() -> dict:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("proxy unreachable")
+        return mu.jwks
+
+    monkeypatch.setattr(auth, "fetch_jwks", flaky)
+    headers = mu.as_user("ann@example.com")
+    first = client.get("/api/status", headers=headers)
+    assert (first.status_code, first.json()) == (401, SIGN_IN)
+    assert calls == []
+    second = client.get("/api/status", headers=headers)
+    assert (second.status_code, second.json()) == (200, {"user": "ann@example.com"})
+    assert len(attempts) == 2
+
+
+def test_an_unknown_key_id_refetches_once_a_minute_at_most(mu, spy):
+    client, calls = spy
+    token = mu.sign(mu.claims_for("ann@example.com"), kid="rotated-away")
+    for _ in range(2):
+        response = client.get("/api/status", headers={HEADER: token})
+        assert (response.status_code, response.json()) == (401, SIGN_IN)
+    assert len(mu.fetches) == 1
+    assert calls == []
+
+
+def test_known_keys_are_cached(mu):
+    for _ in range(3):
+        assert mu.client.get("/api/status", headers=mu.as_user("ann@example.com")).status_code == 200
+    assert len(mu.fetches) == 1
+
+
+# ----------------------------------------------------------------- cross-site
+
+CREDENTIALS = {"username": "ann-tonies", "password": "pw"}
+
+
+def test_a_foreign_origin_post_is_403_and_changes_nothing(mu):
+    headers = mu.as_user("ann@example.com")
+    assert mu.client.get("/api/status", headers=headers).status_code == 200
+    response = mu.client.post("/api/settings/credentials", json=CREDENTIALS,
+                              headers={**headers, "Origin": "https://evil.test"})
+    assert (response.status_code, response.json()) == (403, CROSS_SITE)
+    with tenant.use(tenant.user_for("ann@example.com")):
+        assert db.get_credentials() == ("", "")
+
+
+def test_a_foreign_origin_is_refused_before_the_token_is_read(spy):
+    client, calls = spy
+    response = client.post("/api/settings/credentials", headers={"Origin": "https://evil.test"})
+    assert (response.status_code, response.json()) == (403, CROSS_SITE)
+    assert calls == []
+
+
+@pytest.mark.parametrize("extra", [
+    {"Origin": ORIGIN},
+    {},
+    {"Origin": ORIGIN, "Host": "10.0.0.5:8080"},
+], ids=["our origin", "no origin", "our origin, rewritten host"])
+def test_our_origin_or_none_may_post(mu, extra):
+    response = mu.client.post("/api/settings/credentials", json=CREDENTIALS,
+                              headers={**mu.as_user("ann@example.com"), **extra})
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+
+
+def test_a_foreign_origin_get_is_not_refused(mu):
+    headers = {**mu.as_user("ann@example.com"), "Origin": "https://evil.test"}
+    assert mu.client.get("/api/status", headers=headers).status_code == 200
+
+
+# ------------------------------------------------------------------ home mode
+
+def test_home_mode_needs_no_token_and_ignores_origin():
+    tenant.ensure_dirs()
+    db.init()
+    client = TestClient(main.app)
+    assert client.get("/api/status").status_code == 200
+    response = client.post("/api/settings/credentials", json=CREDENTIALS,
+                           headers={"Origin": "https://evil.test"})
+    assert (response.status_code, response.json()) == (200, {"ok": True})
+
+
+# ------------------------------------------------------------- startup checks
+
+REQUIRED = {
+    "AUTH_JWKS_URL": "TONIEFI_AUTH_JWKS_URL",
+    "AUTH_ISSUER": "TONIEFI_AUTH_ISSUER",
+    "AUTH_AUDIENCE": "TONIEFI_AUTH_AUDIENCE",
+    "AUTH_HEADER": "TONIEFI_AUTH_HEADER",
+    "PUBLIC_ORIGIN": "TONIEFI_PUBLIC_ORIGIN",
+    "SECRET_KEY": "TONIEFI_SECRET_KEY",
+}
+
+
+def test_validate_passes_with_nothing_set(monkeypatch):
+    monkeypatch.setattr(config, "TONIES_USERNAME", "home-account")
+    monkeypatch.setattr(config, "TONIES_PASSWORD", "pw")
+    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", Path("/elsewhere"))
+    config.validate()
+
+
+def test_validate_passes_a_complete_multi_user_config(mu):
+    config.validate()
+
+
+@pytest.mark.parametrize("attribute", REQUIRED)
+def test_validate_names_each_missing_required_variable(mu, monkeypatch, attribute):
+    monkeypatch.setattr(config, attribute, "")
+    with pytest.raises(config.ConfigError, match=REQUIRED[attribute]):
+        config.validate()
+
+
+@pytest.mark.parametrize("attribute, value, named", [
+    ("TONIES_USERNAME", "shared", "TONIES_USERNAME"),
+    ("TONIES_PASSWORD", "shared", "TONIES_PASSWORD"),
+    ("UPLOAD_STAGE_DIR", Path("/stage"), "UPLOAD_STAGE_DIR"),
+    ("SECRET_KEY", "not-a-fernet-key", "TONIEFI_SECRET_KEY"),
+    ("PUBLIC_ORIGIN", "https://tonie.test/app", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "https://tonie.test/", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "tonie.test", "TONIEFI_PUBLIC_ORIGIN"),
+])
+def test_validate_refuses_an_unsafe_multi_user_config(mu, monkeypatch, attribute, value, named):
+    monkeypatch.setattr(config, attribute, value)
+    with pytest.raises(config.ConfigError, match=named):
+        config.validate()
+
+
+def test_validate_accepts_an_origin_with_a_port(mu, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_ORIGIN", "http://192.168.1.5:8080")
+    config.validate()
+
+
+def test_a_bad_config_stops_startup(mu, monkeypatch):
+    monkeypatch.setattr(config, "AUTH_ISSUER", "")
+    with pytest.raises(config.ConfigError, match="TONIEFI_AUTH_ISSUER"):
+        with mu.client:
+            pass
+
+
+def test_a_complete_multi_user_config_starts(mu):
+    with mu.client as client:
+        assert client.get("/healthz").status_code == 200
+        assert client.get("/api/status", headers=mu.as_user("ann@example.com")).status_code == 200

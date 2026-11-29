@@ -15,20 +15,21 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from . import archive, audio, config, db, ingest, jobs, library, music, podcast, push, tenant, tonie_history, tonies, version
+from . import archive, audio, auth, config, db, ingest, jobs, library, music, podcast, push, tenant, tonie_history, tonies, version
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    tenant.ensure_dirs()
+    config.validate()
     jobs.start()
     yield
     jobs.stop()
 
 
 app = FastAPI(title="Toniefi", version=version.BUILD, lifespan=lifespan)
+app.add_middleware(auth.IdentityMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -600,6 +601,8 @@ def remove_collection_ads(slug: str) -> dict[str, Any]:
 def rename_collection(slug: str, body: TitlePatch) -> dict[str, Any]:
     try:
         return library.set_title(slug, body.title)
+    except FileNotFoundError as exc:
+        raise fail(404, str(exc)) from exc
     except ValueError as exc:
         raise fail(400, str(exc)) from exc
 
@@ -608,6 +611,8 @@ def rename_collection(slug: str, body: TitlePatch) -> dict[str, Any]:
 def reorder_tracks(slug: str, body: ReorderRequest) -> dict[str, Any]:
     try:
         return library.reorder(slug, body.names)
+    except FileNotFoundError as exc:
+        raise fail(404, str(exc)) from exc
     except ValueError as exc:
         raise fail(400, str(exc)) from exc
 

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography.fernet import Fernet
 
 # Where finished, Tonie-ready collections live. On Unraid, bind-mount your
 # array share here (e.g. /mnt/user/media/tonies -> /library).
@@ -21,8 +24,18 @@ UPLOAD_STAGE_DIR: Path | None = (
     Path(os.environ["UPLOAD_STAGE_DIR"]) if os.getenv("UPLOAD_STAGE_DIR") else None
 )
 
-# Multi-user mode is on when this is set (see app/tenant.py).
+# Multi-user mode is on when this is set (see app/tenant.py). An identity
+# proxy in front signs a token per request (app/auth.py); these name the keys,
+# the claims it must carry, and the header it arrives in.
 AUTH_JWKS_URL = os.getenv("TONIEFI_AUTH_JWKS_URL", "")
+AUTH_ISSUER = os.getenv("TONIEFI_AUTH_ISSUER", "")
+AUTH_AUDIENCE = os.getenv("TONIEFI_AUTH_AUDIENCE", "")
+AUTH_HEADER = os.getenv("TONIEFI_AUTH_HEADER", "")
+# The one origin browsers use; a state-changing request from any other is refused.
+PUBLIC_ORIGIN = os.getenv("TONIEFI_PUBLIC_ORIGIN", "")
+# Fernet key for stored myTonies passwords in multi-user mode.
+SECRET_KEY = os.getenv("TONIEFI_SECRET_KEY", "")
+LOGOUT_URL = os.getenv("TONIEFI_LOGOUT_URL", "")
 
 # A Creative Tonie holds 90 minutes. Leave a little headroom so a rounding
 # error in a source file's duration never gets a push rejected.
@@ -52,3 +65,52 @@ YTDLP_PLAYER_CLIENTS = os.getenv("YTDLP_PLAYER_CLIENTS", "default,android")
 
 def usable_limit() -> int:
     return max(60, TONIE_LIMIT_SECONDS - TONIE_HEADROOM_SECONDS)
+
+
+class ConfigError(RuntimeError):
+    """The configuration cannot be run safely; startup must stop."""
+
+
+def validate() -> None:
+    """Refuse a partial or unsafe multi-user configuration. Home mode is untouched."""
+    required = {
+        "TONIEFI_AUTH_JWKS_URL": AUTH_JWKS_URL,
+        "TONIEFI_AUTH_ISSUER": AUTH_ISSUER,
+        "TONIEFI_AUTH_AUDIENCE": AUTH_AUDIENCE,
+        "TONIEFI_AUTH_HEADER": AUTH_HEADER,
+        "TONIEFI_PUBLIC_ORIGIN": PUBLIC_ORIGIN,
+        "TONIEFI_SECRET_KEY": SECRET_KEY,
+    }
+    if not any(required.values()):
+        return
+    problems = [f"{name} is not set" for name, value in required.items() if not value]
+    for name, value in (("TONIES_USERNAME", TONIES_USERNAME), ("TONIES_PASSWORD", TONIES_PASSWORD)):
+        if value:
+            problems.append(f"{name} must not be set: it would give every user one myTonies account")
+    if UPLOAD_STAGE_DIR is not None:
+        problems.append("UPLOAD_STAGE_DIR must not be set: uploads stage in each user's own folder")
+    if SECRET_KEY:
+        try:
+            Fernet(SECRET_KEY)
+        except (ValueError, TypeError):
+            problems.append("TONIEFI_SECRET_KEY is not a valid Fernet key")
+    if PUBLIC_ORIGIN and not _is_origin(PUBLIC_ORIGIN):
+        problems.append("TONIEFI_PUBLIC_ORIGIN must be scheme://host[:port] with no path")
+    if problems:
+        raise ConfigError("Multi-user configuration is not usable: " + "; ".join(problems) + ".")
+
+
+def _is_origin(value: str) -> bool:
+    """True for exactly what a browser sends as Origin: scheme://host[:port]."""
+    parts = urlsplit(value)
+    try:
+        parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and "@" not in parts.netloc
+        and not (parts.path or parts.query or parts.fragment)
+        and value == f"{parts.scheme}://{parts.netloc}"
+    )
