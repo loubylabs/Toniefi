@@ -173,7 +173,11 @@ One shared pool of `WORKER_THREADS` threads serves every user.
 
 `jobs.start()` runs its existing startup work (recover publications, fail stale running jobs,
 re-mark interrupted upload stages, sweep collection stages, sweep upload staging, sweep work
-scratch) once per registered user, each inside that user's context.
+scratch) once per user, each inside that user's context, as part of that user's first successful
+`jobs.ensure_user()` and before they are registered. In multi-user mode a user whose recovery fails
+at startup is logged and skipped; recovery is tried again when that user next signs in, and that
+request fails with `500 {"detail": "Your library could not be opened. Try again later."}` while
+it keeps failing. In home mode the failure stops startup.
 
 Job handlers run on worker threads only today (no handler starts its own threads). If a handler
 ever does, the context does not follow automatically; `docs/operations/development.md` gains one

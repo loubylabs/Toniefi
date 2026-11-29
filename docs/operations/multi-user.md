@@ -97,6 +97,10 @@ This is the operator's job and TonieFi does not do it.
 
 ## Known limits
 
+- If one user's data cannot be recovered at startup (a corrupt database, say), TonieFi logs a
+  warning naming the user id and starts for everyone else. Recovery is tried again when that user
+  next signs in; until it succeeds, their requests get `500` and their jobs do not run.
+
 - Each server thread keeps one open database connection per user it has served, so the number of
   open file handles grows with threads times users. A handful of users is far inside normal limits;
   raise the container's open-file limit if you serve many more.

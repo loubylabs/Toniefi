@@ -88,9 +88,10 @@ def sweep_work_scratch() -> None:
     cleans itself up on success and on failure alike. A SIGKILL gets neither,
     and the directory it leaves can be a whole audiobook.
 
-    This only ever runs from start(), before a single worker thread exists, so
-    a tmp* directory here cannot belong to a live job and is an orphan by
-    definition. Anything else in WORK_DIR was put there by the operator and is
+    This only ever runs from a user's first ensure_user(), before that user
+    is registered (so no worker can run one of their jobs) and before any of
+    their requests passes the middleware, so a tmp* directory here cannot
+    belong to a live job and is an orphan by definition. Anything else in WORK_DIR was put there by the operator and is
     left alone. One directory that refuses to go must not abandon the rest of
     the sweep, because the usual reason is a permission the next scratch
     directory does not share.
@@ -417,13 +418,15 @@ _cursor = 0
 _cursor_lock = threading.Lock()
 
 
-def ensure_user(user: tenant.User, *, recover: bool = False) -> None:
-    """Register a user and prepare their folders and database, once per process.
+def ensure_user(user: tenant.User) -> None:
+    """Prepare a user's folders and database, recover them, and register them.
 
-    With `recover`, startup recovery runs before the user is registered, so a
-    user whose recovery fails is never registered. Once ensured, a user is
-    never prepared again, so deleting their folders while the process runs
-    does not bring them back.
+    Runs to completion once per process: at startup for a user already on
+    disk, otherwise at their first sign-in (a no-op recovery for a new user).
+    A user is registered only after all of it succeeds, so a failure leaves
+    them out of the worker rotation and the next call tries again. Once
+    ensured, a user is never prepared again, so deleting their folders while
+    the process runs does not bring them back.
     """
     if user in _ensured:
         return
@@ -433,9 +436,8 @@ def ensure_user(user: tenant.User, *, recover: bool = False) -> None:
         with tenant.use(user):
             tenant.ensure_dirs()
             db.init()
-            if recover:
-                _recover()
-            # Last, so a worker never sees a registered user with no schema.
+            # Before registering, so no worker can hold one of their jobs yet.
+            _recover()
             tenant.register(user)
         _ensured.add(user)
 
@@ -522,7 +524,7 @@ def _run(user: tenant.User, job: dict) -> None:
 
 
 def _recover() -> None:
-    """Startup work for the current user, before any worker thread exists."""
+    """Recovery for the current user, before they are registered for the workers."""
     library.recover_collection_publications()
     interrupted = db.fail_stale_running()
     for job in interrupted:
@@ -539,13 +541,13 @@ def _recover() -> None:
 def start() -> None:
     for user in tenant.discover_users():
         try:
-            ensure_user(user, recover=True)
+            ensure_user(user)
         except Exception as exc:
             # A home install with a broken database must fail loudly. With many
             # users, one bad folder must not keep everyone else out.
             if not tenant.multi_user():
                 raise
-            log.warning("Skipping user %s until restart: startup recovery failed: %s",
+            log.warning("Skipping user %s until they next sign in: startup recovery failed: %s",
                         user.id, exc)
     for _ in range(config.WORKER_THREADS):
         thread = threading.Thread(target=_worker, daemon=True)

@@ -74,6 +74,7 @@ These apply only in multi-user mode. Home mode never returns them.
 | `403` | `Cross-site request refused.` | A request other than `GET`, `HEAD` or `OPTIONS` carries an `Origin` header that is not exactly `TONIEFI_PUBLIC_ORIGIN`. |
 | `411` | `Upload size is required.` | `POST /api/uploads/prepare` with a storage cap set and no usable `Content-Length`. |
 | `413` | `Your library is full (<used> of <cap>). Delete a story to make room.` | The user is at or over their cap, and the request would start work that adds audio. |
+| `500` | `Your library could not be opened. Try again later.` | The signed-in user's folders, database or recovery failed to prepare (a corrupt database, say). Only that user is affected; the next request tries again. |
 
 `GET` and `HEAD` `/healthz` answer without a token. A WebSocket connection is refused; the app has
 none.

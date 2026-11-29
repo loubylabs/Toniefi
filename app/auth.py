@@ -33,6 +33,7 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 SIGN_IN_REQUIRED = {"detail": "Sign in required."}
 CROSS_SITE_REFUSED = {"detail": "Cross-site request refused."}
 UPLOAD_SIZE_REQUIRED = {"detail": "Upload size is required."}
+LIBRARY_UNAVAILABLE = {"detail": "Your library could not be opened. Try again later."}
 
 UPLOAD_PATH = "/api/uploads/prepare"
 
@@ -228,7 +229,12 @@ class IdentityMiddleware:
             await _refusal(SIGN_IN_REQUIRED, 401)(scope, receive, send)
             return
         user = tenant.user_for(email)
-        await run_in_threadpool(jobs.ensure_user, user)
+        try:
+            await run_in_threadpool(jobs.ensure_user, user)
+        except Exception:  # noqa: BLE001 - this user's folder is broken; nobody else's is
+            log.exception("Could not prepare user %s", user.id)
+            await _refusal(LIBRARY_UNAVAILABLE, 500)(scope, receive, send)
+            return
         context = tenant.set_current(user)
         try:
             if method == "POST" and scope["path"] == UPLOAD_PATH:

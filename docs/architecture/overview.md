@@ -274,9 +274,11 @@ covered in [multi-user.md](../operations/multi-user.md).
   multi-user mode one user may run at most `max(1, WORKER_THREADS - 1)` jobs at once, counted
   inside the same locked step that claims, so one user's imports cannot hold every thread. Startup
   recovery runs once for every folder under `DATA_DIR/users` that holds a readable `user.json`
-  naming an email; a folder without one is skipped. A user whose recovery fails is logged and left
-  out of the worker rotation until restart, and the others start; in home mode the failure stops
-  startup.
+  naming an email; a folder without one is skipped. Recovery is part of a user's first successful
+  `ensure_user()` in the process, before they join the worker rotation. A user whose recovery
+  fails at startup is logged and skipped, and the others start; recovery is tried again when that
+  user next signs in, and until it succeeds their requests get `500` and their jobs do not run. In
+  home mode the failure stops startup.
 - **One library lock per root.** The manifest lock is looked up by `tenant.library_dir()`, so one
   user's long import does not block another user's Library page.
 - **Credentials are sealed.** With `TONIEFI_SECRET_KEY` set, `app/vault.py` encrypts the saved

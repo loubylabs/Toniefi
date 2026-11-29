@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from starlette.responses import JSONResponse
 
-from app import auth, config, db, main, tenant
+from app import auth, config, db, jobs, main, tenant
 from tests.multi_user import HEADER, KID, ORIGIN, multi_user_app, new_key, public_jwk
 
 SIGN_IN = {"detail": "Sign in required."}
@@ -112,6 +112,22 @@ def test_a_valid_token_reaches_the_app_as_that_user(mu):
     assert response.status_code == 200
     assert response.json()["user"] == {"email": "ann@example.com"}
     assert (config.LIBRARY_DIR / tenant.user_for("ann@example.com").id).is_dir()
+
+
+def test_a_user_whose_library_cannot_be_opened_gets_a_500_and_others_carry_on(mu, monkeypatch):
+    ann = tenant.user_for("ann@example.com")
+    real_ensure = jobs.ensure_user
+
+    def ensure(user):
+        if user == ann:
+            raise OSError("library unreadable")
+        real_ensure(user)
+
+    monkeypatch.setattr(jobs, "ensure_user", ensure)
+    refused = mu.client.get("/api/status", headers=mu.as_user("ann@example.com"))
+    assert (refused.status_code, refused.json()) == (500, auth.LIBRARY_UNAVAILABLE)
+    assert refused.headers.get_list("cache-control") == ["no-store"]
+    assert mu.client.get("/api/status", headers=mu.as_user("bob@example.com")).status_code == 200
 
 
 def test_the_header_name_matches_in_any_case(mu, monkeypatch):

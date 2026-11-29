@@ -146,20 +146,76 @@ def test_one_users_failed_recovery_does_not_stop_the_others(multi, monkeypatch, 
     assert "file is not a database" in warning.getMessage()
 
 
-def test_a_user_whose_recovery_fails_after_the_database_opens_is_left_out(multi, monkeypatch):
-    ann, bob = multi
-    reset_registry()
-    monkeypatch.setattr(config, "WORKER_THREADS", 0)
+@pytest.fixture
+def anns_recovery_fails(multi, monkeypatch):
+    """Ann's recovery raises after her database opens, for as long as the flag is set."""
+    ann, _ = multi
+    failing = {"on": True}
     real_recover = library.recover_collection_publications
 
     def recover():
-        if tenant.current() == ann:
+        if failing["on"] and tenant.current() == ann:
             raise OSError("library unreadable")
         real_recover()
 
     monkeypatch.setattr(library, "recover_collection_publications", recover)
+    monkeypatch.setattr(config, "WORKER_THREADS", 0)
+    reset_registry()
+    return failing
+
+
+def test_a_user_whose_recovery_fails_after_the_database_opens_is_left_out(multi, anns_recovery_fails):
+    _, bob = multi
     jobs.start()
     assert tenant.known_users() == [bob]
+
+
+def test_recovery_that_failed_at_startup_runs_again_on_first_sign_in(multi, anns_recovery_fails):
+    ann, bob = multi
+    with tenant.use(ann):
+        ghost = db.create_job("prepare_url", "ghost", {})
+        db.update_job(ghost, status="running")
+    jobs.start()
+    assert tenant.known_users() == [bob]
+    anns_recovery_fails["on"] = False
+    jobs.ensure_user(ann)  # her first sign-in
+    assert set(tenant.known_users()) == {ann, bob}
+    with tenant.use(ann):
+        assert db.get_job(ghost)["status"] == "failed"
+        db.create_job("prepare_url", "fresh", {})
+    user, job = jobs._claim_next()
+    assert (user, job["label"]) == (ann, "fresh")
+
+
+def test_recovery_that_keeps_failing_never_registers_the_user(multi, anns_recovery_fails):
+    ann, bob = multi
+    jobs.start()
+    for _ in range(2):
+        with pytest.raises(OSError, match="library unreadable"):
+            jobs.ensure_user(ann)
+    assert tenant.known_users() == [bob]
+    with tenant.use(bob):
+        db.create_job("prepare_url", "b0", {})
+    user, job = jobs._claim_next()
+    assert (user, job["label"]) == (bob, "b0")
+
+
+def test_a_brand_new_users_first_ensure_runs_recovery(multi, monkeypatch):
+    recovered: list[tenant.User] = []
+    real_recover = jobs._recover
+
+    def recover():
+        recovered.append(tenant.current())
+        real_recover()
+
+    monkeypatch.setattr(jobs, "_recover", recover)
+    carol = tenant.user_for("carol@example.com")
+    jobs.ensure_user(carol)
+    jobs.ensure_user(carol)
+    assert recovered == [carol]
+    assert carol in tenant.known_users()
+    with tenant.use(carol):
+        assert db.get_job(1) is None
 
 
 def test_a_failed_recovery_at_home_still_stops_startup(monkeypatch):
