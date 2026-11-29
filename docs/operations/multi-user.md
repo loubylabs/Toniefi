@@ -53,6 +53,10 @@ TonieFi also refuses cross-site writes. A request that is not `GET`, `HEAD` or `
 refused."}`. The `Host` header is not consulted, so the proxy may rewrite it. Set
 `TONIEFI_PUBLIC_ORIGIN` to the one address browsers use. A WebSocket is refused; the app has none.
 
+Every response carries `Cache-Control: private` (added in front of any value the app set, unless
+it already says `private` or `no-store`), and TonieFi's own `401`, `403`, `411` and `413` refusals
+carry `no-store`, so a shared cache in front never serves one user's response to another.
+
 Only the proxy should be able to reach TonieFi's port. A request that bypasses the proxy has no
 valid token and is refused, but there is no reason to leave the port open.
 

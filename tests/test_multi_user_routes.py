@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 
-from app import config, db, jobs, library, tenant
+from app import config, db, jobs, library, main, tenant
 from tests.multi_user import multi_user_app
 
 ANN = "ann@example.com"
@@ -24,20 +25,26 @@ def ann_slug(mu):
     ann = tenant.user_for(ANN)
     jobs.ensure_user(ann)
     with tenant.use(ann):
-        slug = library.create("Ann's story")
-        path = tenant.library_dir() / slug
-        for name in TRACKS:
-            (path / name).write_bytes(name.encode())
-        (path / "cover.jpg").write_bytes(b"jpeg")
-        manifest_path = path / library.MANIFEST
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["stage"] = "forged"
-        manifest["tracks"] = [
-            {"name": name, "title": name, "seconds": 60, "size": len(name), "mtime": 1}
-            for name in TRACKS
-        ]
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        slug = write_story("Ann's story")
         assert db.create_job("prepare_url", "Ann's job", {}) == 1
+    return slug
+
+
+def write_story(title: str) -> str:
+    """A finished collection with a cover and two chapters for the current user."""
+    slug = library.create(title)
+    path = tenant.library_dir() / slug
+    for name in TRACKS:
+        (path / name).write_bytes(name.encode())
+    (path / "cover.jpg").write_bytes(b"jpeg")
+    manifest_path = path / library.MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["stage"] = "forged"
+    manifest["tracks"] = [
+        {"name": name, "title": name, "seconds": 60, "size": len(name), "mtime": 1}
+        for name in TRACKS
+    ]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     return slug
 
 
@@ -131,3 +138,50 @@ def test_the_static_mount_is_behind_the_middleware(mu):
     assert response.status_code == 200
     refused = mu.client.get("/static/app.js")
     assert (refused.status_code, refused.json()) == (401, {"detail": "Sign in required."})
+
+
+# Every user fetches the same URLs, so a shared cache in front must never keep one user's copy.
+CACHE_CASES = {
+    "json": lambda slug: "/api/status",
+    "static": lambda slug: "/static/app.js",
+    "audio": lambda slug: f"/api/collections/{slug}/tracks/one.mp3/audio",
+}
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("json", "private"),
+    ("static", "private, no-cache"),
+    ("audio", "private"),
+])
+def test_every_multi_user_response_is_private(mu, ann_slug, case, expected):
+    response = mu.client.get(CACHE_CASES[case](ann_slug), headers=mu.as_user(ANN))
+    assert response.status_code == 200
+    assert response.headers.get_list("cache-control") == [expected]
+
+
+def test_an_existing_private_or_no_store_header_is_left_alone(mu, monkeypatch):
+    monkeypatch.setattr(main, "REVALIDATE", {"Cache-Control": "no-store, max-age=0"})
+    response = mu.client.get("/static/app.js", headers=mu.as_user(ANN))
+    assert response.headers.get_list("cache-control") == ["no-store, max-age=0"]
+
+
+def test_a_refusal_is_never_stored(mu):
+    signed_out = mu.client.get("/api/status")
+    cross_site = mu.client.post("/api/settings/credentials", json={},
+                                headers={**mu.as_user(ANN), "Origin": "https://evil.test"})
+    assert (signed_out.status_code, cross_site.status_code) == (401, 403)
+    assert signed_out.headers.get_list("cache-control") == ["no-store"]
+    assert cross_site.headers.get_list("cache-control") == ["no-store"]
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("json", None),
+    ("static", "no-cache"),
+    ("audio", None),
+])
+def test_home_responses_keep_their_cache_headers(case, expected):
+    jobs.ensure_user(tenant.ROOT)
+    slug = write_story("Home story")
+    response = TestClient(main.app).get(CACHE_CASES[case](slug))
+    assert response.status_code == 200
+    assert response.headers.get("cache-control") == expected

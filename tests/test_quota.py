@@ -283,6 +283,7 @@ def test_an_upload_with_no_size_is_411_unread(mu):
     make_library(ANN)
     response, reads = raw_upload(mu, {})
     assert (response.status_code, response.json()) == (411, {"detail": "Upload size is required."})
+    assert response.headers.get_list("cache-control") == ["no-store"]
     assert reads == []
 
 
@@ -293,6 +294,7 @@ def test_an_upload_past_the_cap_is_413_unread(mu):
     response, reads = raw_upload(mu, {"Content-Length": str(CAP - used + 1)})
     assert response.status_code == 413
     assert response.json() == {"detail": quota.full_detail(used, CAP)}
+    assert response.headers.get_list("cache-control") == ["no-store"]
     assert reads == []
 
 

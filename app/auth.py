@@ -36,6 +36,33 @@ UPLOAD_SIZE_REQUIRED = {"detail": "Upload size is required."}
 
 UPLOAD_PATH = "/api/uploads/prepare"
 
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _refusal(body: dict, status_code: int) -> JSONResponse:
+    return JSONResponse(body, status_code=status_code, headers=NO_STORE)
+
+
+def _private(send):
+    """Mark every response private: each user fetches the same URLs, so a
+    shared cache in front must never hand one user's copy to another."""
+
+    async def send_private(message):
+        if message["type"] == "http.response.start":
+            headers = list(message.get("headers", []))
+            for index, (name, value) in enumerate(headers):
+                if name.lower() == b"cache-control":
+                    lowered = value.lower()
+                    if b"private" not in lowered and b"no-store" not in lowered:
+                        headers[index] = (name, b"private, " + value)
+                    break
+            else:
+                headers.append((b"cache-control", b"private"))
+            message = {**message, "headers": headers}
+        await send(message)
+
+    return send_private
+
 
 class Rejected(Exception):
     """The token does not prove who the caller is. Never says which check failed."""
@@ -164,7 +191,8 @@ def verify(token: str) -> str:
 class IdentityMiddleware:
     """Set the current user from the proxy's token, or refuse the request.
 
-    Also refuses an upload past the user's storage cap before its body is read.
+    Also refuses an upload past the user's storage cap before its body is read,
+    and marks every response private; its own refusals are no-store.
     """
 
     def __init__(self, app):
@@ -180,6 +208,7 @@ class IdentityMiddleware:
             return
         if scope["type"] != "http":
             return
+        send = _private(send)
         method = scope["method"]
         if method in ("GET", "HEAD") and scope["path"] == "/healthz":
             await self.app(scope, receive, send)
@@ -188,7 +217,7 @@ class IdentityMiddleware:
         if method not in SAFE_METHODS and any(
             origin != config.PUBLIC_ORIGIN for origin in headers.getlist("origin")
         ):
-            await JSONResponse(CROSS_SITE_REFUSED, status_code=403)(scope, receive, send)
+            await _refusal(CROSS_SITE_REFUSED, 403)(scope, receive, send)
             return
         tokens = headers.getlist(config.AUTH_HEADER)
         try:
@@ -196,7 +225,7 @@ class IdentityMiddleware:
                 raise Rejected
             email = await run_in_threadpool(verify, tokens[0])
         except Rejected:
-            await JSONResponse(SIGN_IN_REQUIRED, status_code=401)(scope, receive, send)
+            await _refusal(SIGN_IN_REQUIRED, 401)(scope, receive, send)
             return
         user = tenant.user_for(email)
         await run_in_threadpool(jobs.ensure_user, user)
@@ -222,9 +251,9 @@ def _upload_refusal(headers: Headers) -> JSONResponse | None:
         return None
     declared = headers.getlist("content-length")
     if len(declared) != 1 or not (declared[0].isascii() and declared[0].isdigit()):
-        return JSONResponse(UPLOAD_SIZE_REQUIRED, status_code=411)
+        return _refusal(UPLOAD_SIZE_REQUIRED, 411)
     try:
         quota.check_room(int(declared[0]))
     except quota.LibraryFull as full:
-        return JSONResponse({"detail": str(full)}, status_code=413)
+        return _refusal({"detail": str(full)}, 413)
     return None
