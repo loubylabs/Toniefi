@@ -10,6 +10,7 @@ is copied into the thread that runs a sync route and covers the /static mount.
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
@@ -42,6 +43,12 @@ _last_fetch: float | None = None
 _fetching = False
 # Guards the three above. Never held across the network fetch.
 _keys_lock = threading.Lock()
+# Signalled when a fetch finishes, for callers waiting on the one in flight.
+_fetch_done = threading.Condition(_keys_lock)
+# A caller waiting on a fetch in flight gives up this long after it could have timed out.
+WAIT_MARGIN_SECONDS = 2.0
+
+log = logging.getLogger(__name__)
 
 
 def fetch_jwks() -> dict:
@@ -56,6 +63,7 @@ def reset_keys() -> None:
         _keys.clear()
         _last_fetch = None
         _fetching = False
+        _fetch_done.notify_all()
 
 
 def _usable_keys(jwks: dict) -> dict[str, jwt.PyJWK]:
@@ -81,18 +89,23 @@ def _key_for(kid: str) -> jwt.PyJWK:
     The throttle only applies once a fetch has produced keys, so a proxy that
     was unreachable at first sign-in is retried on the next request. One fetch
     runs at a time and the lock is not held across it: a cached key never waits
-    on the network, and a caller needing a fetch while one is in flight is
-    rejected rather than queued. A fetch that fails or yields no usable key
-    keeps the keys already cached.
+    on the network, and a caller needing a fetch while one is in flight waits
+    for that fetch (bounded) and then looks again. A fetch that fails or yields
+    no usable key keeps the keys already cached.
     """
     global _last_fetch, _fetching
     with _keys_lock:
         key = _keys.get(kid)
         if key is not None:
             return key
-        now = time.monotonic()
         if _fetching:
-            raise Rejected
+            _fetch_done.wait_for(lambda: not _fetching,
+                                 timeout=FETCH_TIMEOUT_SECONDS + WAIT_MARGIN_SECONDS)
+            key = _keys.get(kid)
+            if key is None:
+                raise Rejected
+            return key
+        now = time.monotonic()
         if _keys and _last_fetch is not None and now - _last_fetch < REFETCH_SECONDS:
             raise Rejected
         _fetching = True
@@ -100,8 +113,11 @@ def _key_for(kid: str) -> jwt.PyJWK:
     fetched: dict[str, jwt.PyJWK] = {}
     try:
         fetched = _usable_keys(fetch_jwks())
-    except Exception:
-        pass  # leaves `fetched` empty: the cached keys stay, this caller is Rejected
+        if not fetched:
+            log.warning("JWKS fetch from %s returned no usable key", config.AUTH_JWKS_URL)
+    except Exception as exc:
+        # Leaves `fetched` empty: the cached keys stay, this caller is Rejected.
+        log.warning("JWKS fetch from %s failed: %s", config.AUTH_JWKS_URL, exc)
     finally:
         with _keys_lock:
             _fetching = False
@@ -109,6 +125,7 @@ def _key_for(kid: str) -> jwt.PyJWK:
                 _keys.clear()
                 _keys.update(fetched)
             key = _keys.get(kid)
+            _fetch_done.notify_all()
     if key is None:
         raise Rejected
     return key

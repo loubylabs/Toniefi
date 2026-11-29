@@ -126,7 +126,7 @@ Per request, a **pure ASGI middleware** (not `BaseHTTPMiddleware`, and not a syn
 context must be set in the request's own task so it is copied into the thread that runs a sync
 route, and it must also cover the mounted `/static` app):
 
-1. Lets `GET /healthz` through with no user.
+1. Lets `GET` or `HEAD` `/healthz` through with no user.
 2. Reads the token from the configured header. Verifies signature against the JWKS (RS256 or
    ES256 as published), `iss`, `aud`, `exp`, and that an `email` claim is present.
 3. On any failure returns `401 {"detail": "Sign in required."}` and does not call the app. No

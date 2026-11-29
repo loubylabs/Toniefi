@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import threading
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from starlette.websockets import WebSocketDisconnect
 from starlette.responses import JSONResponse
 
 from app import auth, config, db, main, tenant
-from tests.multi_user import HEADER, KID, ORIGIN, multi_user_app, new_key
+from tests.multi_user import HEADER, KID, ORIGIN, multi_user_app, new_key, public_jwk
 
 SIGN_IN = {"detail": "Sign in required."}
 CROSS_SITE = {"detail": "Cross-site request refused."}
@@ -203,9 +204,11 @@ def test_an_unknown_key_id_refetches_once_a_minute_at_most(mu, spy):
     assert calls == []
 
 
-def test_a_cached_key_verifies_while_a_slow_fetch_is_in_flight(mu, monkeypatch):
+def test_a_slow_fetch_blocks_only_callers_that_need_it(mu, monkeypatch):
+    """A cached key never waits; an unknown key waits for the fetch in flight, not a second one."""
     good = mu.sign(mu.claims_for("ann@example.com"))
     assert auth.verify(good) == "ann@example.com"
+    rotated = new_key()
     started, release = threading.Event(), threading.Event()
     slow_fetches: list[int] = []
 
@@ -213,34 +216,72 @@ def test_a_cached_key_verifies_while_a_slow_fetch_is_in_flight(mu, monkeypatch):
         slow_fetches.append(1)
         started.set()
         release.wait(5)
-        raise OSError("still unreachable")
+        return {"keys": [*mu.jwks["keys"], public_jwk(rotated, kid="rotated-in")]}
 
     monkeypatch.setattr(auth, "fetch_jwks", slow)
     monkeypatch.setattr(auth, "REFETCH_SECONDS", 0.0)
-    unknown = mu.sign(mu.claims_for("ann@example.com"), kid="rotated-in")
-    outcome: list[str] = []
+    unknown = mu.sign(mu.claims_for("ann@example.com"), key=rotated, kid="rotated-in")
+    outcomes: list[str] = []
 
-    def fetch_for_unknown_kid():
+    def verify_unknown_kid():
         try:
-            auth.verify(unknown)
+            outcomes.append(auth.verify(unknown))
         except auth.Rejected:
-            outcome.append("rejected")
+            outcomes.append("rejected")
 
-    fetcher = threading.Thread(target=fetch_for_unknown_kid, daemon=True)
+    fetcher = threading.Thread(target=verify_unknown_kid, daemon=True)
     fetcher.start()
+    waiter = threading.Thread(target=verify_unknown_kid, daemon=True)
     try:
         assert started.wait(2)
         verified = threading.Event()
         threading.Thread(target=lambda: auth.verify(good) and verified.set(), daemon=True).start()
         assert verified.wait(2), "a cached key waited on the fetch in flight"
-        with pytest.raises(auth.Rejected):
-            auth.verify(mu.sign(mu.claims_for("ann@example.com"), kid="another-new-one"))
+        waiter.start()
+        waiter.join(0.3)
+        assert waiter.is_alive(), "a caller needing the fetch in flight did not wait for it"
+        assert outcomes == []
     finally:
         release.set()
         fetcher.join(5)
-    assert outcome == ["rejected"]
+        waiter.join(5)
+    assert outcomes == ["ann@example.com", "ann@example.com"]
     assert slow_fetches == [1]
-    assert auth.verify(good) == "ann@example.com", "a failed fetch dropped the cached key"
+
+
+def test_a_failed_fetch_keeps_the_cached_key(mu, monkeypatch, caplog):
+    good = mu.sign(mu.claims_for("ann@example.com"))
+    assert auth.verify(good) == "ann@example.com"
+
+    def unreachable() -> dict:
+        raise OSError("proxy unreachable")
+
+    monkeypatch.setattr(auth, "fetch_jwks", unreachable)
+    monkeypatch.setattr(auth, "REFETCH_SECONDS", 0.0)
+    unknown = mu.sign(mu.claims_for("ann@example.com"), kid="rotated-in")
+    with caplog.at_level(logging.WARNING, logger="app.auth"):
+        with pytest.raises(auth.Rejected):
+            auth.verify(unknown)
+    assert auth.verify(good) == "ann@example.com"
+    [record] = caplog.records
+    assert config.AUTH_JWKS_URL in record.getMessage()
+    assert "proxy unreachable" in record.getMessage()
+    assert unknown not in record.getMessage()
+
+
+def test_an_empty_key_set_keeps_the_cached_key(mu, monkeypatch, caplog):
+    good = mu.sign(mu.claims_for("ann@example.com"))
+    assert auth.verify(good) == "ann@example.com"
+    monkeypatch.setattr(auth, "fetch_jwks", lambda: {"keys": []})
+    monkeypatch.setattr(auth, "REFETCH_SECONDS", 0.0)
+    unknown = mu.sign(mu.claims_for("ann@example.com"), kid="rotated-in")
+    with caplog.at_level(logging.WARNING, logger="app.auth"):
+        with pytest.raises(auth.Rejected):
+            auth.verify(unknown)
+    assert auth.verify(good) == "ann@example.com"
+    [record] = caplog.records
+    assert config.AUTH_JWKS_URL in record.getMessage()
+    assert "no usable key" in record.getMessage()
 
 
 def test_known_keys_are_cached(mu):
