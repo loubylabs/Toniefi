@@ -147,6 +147,34 @@ export function replace(host, ...children) {
   return host;
 }
 
+// A link target from the server is only used when it is http(s); a
+// `javascript:` URL in a href would run script on click.
+export function safeHttpUrl(url) {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url, globalThis.location?.href);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+// The one page shown when the identity proxy ends the session (any API 401).
+export function showSessionEnded(workspace, reload = () => window.location.reload()) {
+  const mark = element("span", { className: "route-pending-mark", "aria-hidden": "true" });
+  mark.innerHTML = icon("brand");
+  const button = element("button", { type: "button", className: "button button-primary", text: "Reload" });
+  button.addEventListener("click", reload);
+  replace(workspace, element("section", { className: "route-pending", "aria-labelledby": "session-ended-title" }, [
+    mark,
+    element("h1", { id: "session-ended-title", text: "Your session ended." }),
+    element("p", { text: "Reload to sign in again." }),
+    button,
+  ]));
+  announce("Your session ended. Reload to sign in again.", { assertive: true });
+  return button;
+}
+
 export function moveItem(items, index, offset) {
   const next = [...items];
   const target = index + offset;

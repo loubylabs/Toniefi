@@ -11,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import audio, config, db, ingest, library, main, podcast, prepare
+from app import audio, config, db, ingest, library, main, podcast, prepare, tenant
 
 from .conftest import capture_jobs, reply, reply_json, spotify_page
 
@@ -341,22 +341,15 @@ def test_an_episode_link_whose_title_is_not_found_ticks_everything(web, monkeypa
 
 @pytest.fixture
 def isolated_library(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     monkeypatch.setattr(audio, "duration_seconds", lambda path: 10)
     yield
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def serve_stories(web) -> None:

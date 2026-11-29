@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography.fernet import Fernet
 
 # Where finished, Tonie-ready collections live. On Unraid, bind-mount your
 # array share here (e.g. /mnt/user/media/tonies -> /library).
@@ -11,21 +14,41 @@ LIBRARY_DIR = Path(os.getenv("LIBRARY_DIR", "/library"))
 # Scratch space for downloads and transcodes. Keep it on fast storage.
 WORK_DIR = Path(os.getenv("WORK_DIR", "/work"))
 
-# SQLite job/settings store.
+# SQLite job/settings store (portal.db) and retained upload input.
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
-DB_PATH = DATA_DIR / "portal.db"
 
 # Retained upload input has a different lifecycle from disposable transcode
-# scratch, so it stays under the durable data directory.
-_UPLOAD_STAGE_ENV = os.getenv("UPLOAD_STAGE_DIR")
-UPLOAD_STAGE_DIR = Path(_UPLOAD_STAGE_ENV or DATA_DIR / "upload-staging")
-_INITIAL_UPLOAD_STAGE_DIR = UPLOAD_STAGE_DIR
+# scratch, so by default it stays under the durable data directory
+# (tenant.upload_stage_dir()). Set this to put it somewhere else.
+UPLOAD_STAGE_DIR: Path | None = (
+    Path(os.environ["UPLOAD_STAGE_DIR"]) if os.getenv("UPLOAD_STAGE_DIR") else None
+)
+
+# Multi-user mode is on when this is set (see app/tenant.py). An identity
+# proxy in front signs a token per request (app/auth.py); these name the keys,
+# the claims it must carry, and the header it arrives in.
+AUTH_JWKS_URL = os.getenv("TONIEFI_AUTH_JWKS_URL", "")
+AUTH_ISSUER = os.getenv("TONIEFI_AUTH_ISSUER", "")
+AUTH_AUDIENCE = os.getenv("TONIEFI_AUTH_AUDIENCE", "")
+AUTH_HEADER = os.getenv("TONIEFI_AUTH_HEADER", "")
+# The one origin browsers use; a state-changing request from any other is refused.
+PUBLIC_ORIGIN = os.getenv("TONIEFI_PUBLIC_ORIGIN", "")
+# Fernet key for stored myTonies passwords in multi-user mode.
+SECRET_KEY = os.getenv("TONIEFI_SECRET_KEY", "")
+LOGOUT_URL = os.getenv("TONIEFI_LOGOUT_URL", "")
 
 
-def upload_stage_dir() -> Path:
-    if _UPLOAD_STAGE_ENV or UPLOAD_STAGE_DIR != _INITIAL_UPLOAD_STAGE_DIR:
-        return UPLOAD_STAGE_DIR
-    return DATA_DIR / "upload-staging"
+def _whole_number(text: str) -> int | str:
+    """The value as an int, or the text unchanged so validate() can name it."""
+    try:
+        return int(text)
+    except ValueError:
+        return text
+
+
+# Each user's storage cap in multi-user mode, in bytes; 0 means no cap.
+# Ignored in home mode. A value that is not a whole number stops startup.
+USER_QUOTA_BYTES: int | str = _whole_number(os.getenv("TONIEFI_USER_QUOTA_BYTES", str(20 * 1024**3)))
 
 # A Creative Tonie holds 90 minutes. Leave a little headroom so a rounding
 # error in a source file's duration never gets a push rejected.
@@ -57,6 +80,61 @@ def usable_limit() -> int:
     return max(60, TONIE_LIMIT_SECONDS - TONIE_HEADROOM_SECONDS)
 
 
-def ensure_dirs() -> None:
-    for d in (LIBRARY_DIR, WORK_DIR, DATA_DIR, upload_stage_dir()):
-        d.mkdir(parents=True, exist_ok=True)
+class ConfigError(RuntimeError):
+    """The configuration cannot be run safely; startup must stop."""
+
+
+def validate() -> None:
+    """Refuse a partial or unsafe multi-user configuration. Home mode is untouched."""
+    required = {
+        "TONIEFI_AUTH_JWKS_URL": AUTH_JWKS_URL,
+        "TONIEFI_AUTH_ISSUER": AUTH_ISSUER,
+        "TONIEFI_AUTH_AUDIENCE": AUTH_AUDIENCE,
+        "TONIEFI_AUTH_HEADER": AUTH_HEADER,
+        "TONIEFI_PUBLIC_ORIGIN": PUBLIC_ORIGIN,
+        "TONIEFI_SECRET_KEY": SECRET_KEY,
+    }
+    if not any(required.values()):
+        return
+    problems = [f"{name} is not set" for name, value in required.items() if not value]
+    for name, value in (("TONIES_USERNAME", TONIES_USERNAME), ("TONIES_PASSWORD", TONIES_PASSWORD)):
+        if value:
+            problems.append(f"{name} must not be set: it would give every user one myTonies account")
+    if UPLOAD_STAGE_DIR is not None:
+        problems.append("UPLOAD_STAGE_DIR must not be set: uploads stage in each user's own folder")
+    if SECRET_KEY:
+        try:
+            Fernet(SECRET_KEY)
+        except (ValueError, TypeError):
+            problems.append("TONIEFI_SECRET_KEY is not a valid Fernet key")
+    if not isinstance(USER_QUOTA_BYTES, int) or USER_QUOTA_BYTES < 0:
+        problems.append("TONIEFI_USER_QUOTA_BYTES must be a whole number of bytes, 0 or more")
+    if PUBLIC_ORIGIN and not _is_origin(PUBLIC_ORIGIN):
+        problems.append("TONIEFI_PUBLIC_ORIGIN must be scheme://host[:port] with no path")
+    logout = urlsplit(LOGOUT_URL)
+    if LOGOUT_URL and (logout.scheme not in ("http", "https") or not logout.netloc):
+        problems.append("TONIEFI_LOGOUT_URL must be an absolute http:// or https:// URL")
+    if problems:
+        raise ConfigError("Multi-user configuration is not usable: " + "; ".join(problems) + ".")
+
+
+def _is_origin(value: str) -> bool:
+    """True for exactly what a browser sends as Origin, byte for byte.
+
+    That is scheme://host[:port], lower-case, with no default port and no path
+    (not even "/"), since the middleware compares the header as a plain string.
+    """
+    parts = urlsplit(value)
+    try:
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and bool(parts.hostname)
+        and "@" not in parts.netloc
+        and value == value.lower()
+        and (parts.scheme, port) not in (("https", 443), ("http", 80))
+        and not (parts.path or parts.query or parts.fragment)
+        and value == f"{parts.scheme}://{parts.netloc}"
+    )

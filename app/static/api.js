@@ -47,6 +47,17 @@ async function responseBody(response) {
   }
 }
 
+// The identity proxy answers 401 once its session ends. Every request after
+// that fails the same way, so the page hears about it once and shows one
+// full-page state instead of a toast per request.
+let sessionEndedAnnounced = false;
+
+function announceSessionEnded() {
+  if (sessionEndedAnnounced) return;
+  sessionEndedAnnounced = true;
+  window.dispatchEvent(new Event("toniefi:session-ended"));
+}
+
 export async function api(path, options = {}) {
   let response;
   try {
@@ -62,6 +73,7 @@ export async function api(path, options = {}) {
   }
 
   const body = await responseBody(response);
+  if (response.status === 401) announceSessionEnded();
   if (!response.ok) {
     const statusMessage = `${response.status} ${response.statusText || "Request failed"}`;
     // `detail` can be present and still carry nothing readable, e.g. FastAPI's

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { showSessionEnded } from "../../app/static/shared.js";
 import {
   buildTonieChapterPayload,
   createTonieMutation,
@@ -16,6 +17,7 @@ import {
 import {
   createSettingsScreen,
   credentialView,
+  formatSize,
   settingsFacts,
   toolPresentation,
 } from "../../app/static/settings.js";
@@ -337,6 +339,7 @@ test("Settings facts derive usable headroom and tool status from server truth", 
     usable: "1h 29m 30s",
     headroom: "30s",
     libraryPath: "/library",
+    storage: null,
     tools: [
       { name: "ffmpeg", available: true },
       { name: "ffprobe", available: false },
@@ -352,6 +355,190 @@ test("Settings facts derive usable headroom and tool status from server truth", 
     label: "Missing",
     state: "missing",
   });
+});
+
+
+test("Settings facts hide the library path and show storage in multi-user mode", () => {
+  const facts = settingsFacts({
+    library_dir: null,
+    storage: { used_bytes: 3435973837, quota_bytes: 21474836480 },
+  });
+  assert.equal(facts.libraryPath, null);
+  assert.equal(facts.storage, "3.2 GB of 20 GB used");
+  assert.equal(
+    settingsFacts({ library_dir: null, storage: { used_bytes: 2048, quota_bytes: null } }).storage,
+    "2.0 KB used",
+  );
+  const home = settingsFacts({ library_dir: "/library", storage: null });
+  assert.equal(home.libraryPath, "/library");
+  assert.equal(home.storage, null);
+});
+
+
+function renderSettingsWith(extra) {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  const status = {
+    build: "bd9d91b",
+    credentials: { configured: true, source: "saved", username: "me@example.com" },
+    tonie_limit_seconds: 5400,
+    usable_limit_seconds: 5370,
+    tools: {},
+    ...extra,
+  };
+  const refresh = {
+    snapshot: { status },
+    subscribe: () => () => {},
+    request: async () => ({ status, stale: [], errors: {} }),
+  };
+  try {
+    createSettingsScreen({ request: async () => ({}), refresh })({
+      workspace,
+      signal: new AbortController().signal,
+    });
+    const nodes = descendants(workspace);
+    return {
+      nodes,
+      text: textOf(workspace),
+      section: nodes.find((node) => node.className === "settings-section user-settings"),
+      signOut: nodes.find((node) => node.tagName === "A" && node.textContent === "Sign out"),
+    };
+  } finally {
+    globalThis.document = originalDocument;
+  }
+}
+
+
+const PLAIN = /stored as plain text in TonieFi's local SQLite database/;
+const PLAIN_FORM = /stored as plain text in the local SQLite database\. Protect access/;
+
+
+test("Settings leads with an Account block in multi-user mode", () => {
+  const view = renderSettingsWith({
+    user: { email: "a@example.com" },
+    logout_url: "https://proxy.example.com/logout",
+    library_dir: null,
+  });
+  assert.equal(view.section.hidden, false);
+  assert.match(textOf(view.section), /a@example\.com/);
+  assert.equal(view.signOut.attributes.get("href"), "https://proxy.example.com/logout");
+  const sections = view.nodes.filter((node) => String(node.className).startsWith("settings-section "));
+  assert.equal(sections[0], view.section);
+});
+
+
+test("the Account block shows the email only without a usable logout URL", () => {
+  for (const logout_url of [null, "javascript:alert(1)"]) {
+    const view = renderSettingsWith({ user: { email: "a@example.com" }, logout_url, library_dir: null });
+    assert.match(textOf(view.section), /a@example\.com/);
+    assert.equal(view.signOut, undefined);
+  }
+});
+
+
+test("home Settings has no Account block", () => {
+  const view = renderSettingsWith({ user: null, logout_url: null, library_dir: "/library" });
+  assert.equal(view.section, undefined);
+  assert.equal(view.nodes.some((node) => node.attributes?.get("aria-labelledby") === "user-settings-title"), false);
+  assert.equal(view.signOut, undefined);
+});
+
+
+test("Settings says the password is encrypted in multi-user mode and plain text at home", () => {
+  const hosted = renderSettingsWith({ user: { email: "a@example.com" }, library_dir: null });
+  assert.match(hosted.text, /Your myTonies password is stored encrypted on this server\. Only you can use it\./);
+  assert.match(hosted.text, /Your myTonies password is stored encrypted on this server\./);
+  assert.doesNotMatch(hosted.text, PLAIN);
+  assert.doesNotMatch(hosted.text, PLAIN_FORM);
+
+  const home = renderSettingsWith({ user: null, library_dir: "/library" });
+  assert.match(home.text, PLAIN);
+  assert.match(home.text, PLAIN_FORM);
+  assert.doesNotMatch(home.text, /stored encrypted/);
+});
+
+
+test("credentialView words the saved-credentials line by mode", () => {
+  const saved = { configured: true, source: "saved", username: "x" };
+  assert.equal(
+    credentialView(saved, null, true).explanation,
+    "Your myTonies password is stored encrypted on this server.",
+  );
+  assert.match(credentialView(saved).explanation, PLAIN);
+});
+
+
+test("the session-ended state replaces the workspace and Reload reloads", () => {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  let reloads = 0;
+  try {
+    const button = showSessionEnded(workspace, () => { reloads += 1; });
+    const text = textOf(workspace);
+    assert.match(text, /Your session ended\./);
+    assert.match(text, /Reload to sign in again\./);
+    assert.equal(textOf(button), "Reload");
+    button.listeners.get("click")();
+    assert.equal(reloads, 1);
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});
+
+
+test("formatSize follows the server rule", () => {
+  assert.equal(formatSize(0), "0 B");
+  assert.equal(formatSize(5), "5 B");
+  assert.equal(formatSize(2048), "2.0 KB");
+  assert.equal(formatSize(10 * 1024), "10 KB");
+  assert.equal(formatSize(3435973837), "3.2 GB");
+  assert.equal(formatSize(21474836480), "20 GB");
+});
+
+
+test("Settings renders the storage row and no library path in multi-user mode", () => {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  const status = {
+    build: "bd9d91b",
+    credentials: { configured: false, source: "none", username: "" },
+    library_dir: null,
+    storage: { used_bytes: 3435973837, quota_bytes: 21474836480 },
+    tonie_limit_seconds: 5400,
+    usable_limit_seconds: 5370,
+    tools: {},
+  };
+  const refresh = {
+    snapshot: { status },
+    subscribe: () => () => {},
+    request: async () => ({ status, stale: [], errors: {} }),
+  };
+  try {
+    createSettingsScreen({ request: async () => ({}), refresh })({
+      workspace,
+      signal: new AbortController().signal,
+    });
+    const system = descendants(workspace).find((node) => node.className === "settings-section system-settings");
+    assert.match(textOf(system), /Storage3\.2 GB of 20 GB used/);
+    assert.doesNotMatch(textOf(system), /Library path/);
+  } finally {
+    globalThis.document = originalDocument;
+  }
 });
 
 

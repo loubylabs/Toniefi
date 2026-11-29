@@ -57,7 +57,6 @@ export PATH="$PWD/.venv/bin:$PATH"
 export LIBRARY_DIR="${LIBRARY_DIR:-$PWD/library}"
 export DATA_DIR="${DATA_DIR:-$PWD/data}"
 export WORK_DIR="${WORK_DIR:-$PWD/work}"
-export UPLOAD_STAGE_DIR="${UPLOAD_STAGE_DIR:-$DATA_DIR/upload-staging}"
 
 echo "Toniefi on http://$HOST:$PORT   (library: $LIBRARY_DIR)"
 exec .venv/bin/uvicorn app.main:app --host "$HOST" --port "$PORT"

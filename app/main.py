@@ -13,16 +13,17 @@ from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from . import archive, audio, config, db, ingest, jobs, library, music, podcast, push, tonie_history, tonies, version
+from . import archive, audio, auth, config, db, ingest, jobs, library, music, podcast, push, quota, tenant, tonie_history, tonies, version
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    config.ensure_dirs()
+    config.validate()
     jobs.start()
     yield
     jobs.stop()
@@ -92,6 +93,16 @@ async def enforce_collection_path_boundary(request: Request, call_next):
     except library.InvalidPublicCollectionSlug:
         return invalid_collection_slug_response()
     return await call_next(request)
+
+
+# Added after every other middleware, so it is the outermost: no app code runs
+# for a request until its token is verified. Keep any new middleware above.
+app.add_middleware(auth.IdentityMiddleware)
+
+
+@app.exception_handler(library.CollectionNotFound)
+async def collection_not_found_handler(_: Request, exc: library.CollectionNotFound) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
 def fail(status: int, message: str) -> HTTPException:
@@ -287,10 +298,15 @@ class DeskDismissals(RequestModel):
 
 @app.get("/api/status")
 def status() -> dict[str, Any]:
+    hosted = tenant.multi_user()
     return {
         "build": version.BUILD,
         "build_url": version.BUILD_URL,
-        "library_dir": str(config.LIBRARY_DIR),
+        "user": {"email": tenant.current().email} if hosted else None,
+        "logout_url": (config.LOGOUT_URL or None) if hosted else None,
+        "storage": {"used_bytes": quota.used_for_status(), "quota_bytes": quota.limit()} if hosted else None,
+        # Server paths are not shown to the users of a shared instance.
+        "library_dir": None if hosted else str(tenant.library_dir()),
         "tonie_limit_seconds": config.TONIE_LIMIT_SECONDS,
         "usable_limit_seconds": config.usable_limit(),
         "tonie_limit_human": audio.human_duration(config.TONIE_LIMIT_SECONDS),
@@ -298,7 +314,7 @@ def status() -> dict[str, Any]:
         "upload_max_human": jobs.upload_limit_label(jobs.UPLOAD_MAX_BYTES),
         "upload_max_files": jobs.UPLOAD_MAX_FILES,
         "upload_stage_retention_seconds": jobs.UPLOAD_STAGE_RETENTION_SECONDS,
-        "upload_stage_dir": str(config.upload_stage_dir()),
+        "upload_stage_dir": None if hosted else str(tenant.upload_stage_dir()),
         "tools": audio.have_tools(),
         "credentials": push.credential_status(),
     }
@@ -359,6 +375,7 @@ def test_credentials() -> dict[str, Any]:
 
 @app.post("/api/prepare")
 def prepare_sources(body: PrepareBatch) -> dict[str, Any]:
+    quota.require_room()
     sources = [source.url.strip() for source in body.sources]
     if not sources:
         raise fail(400, "At least one source URL is required.")
@@ -459,6 +476,7 @@ def librivox_search(q: str, limit: int = 20) -> list[dict[str, Any]]:
 
 @app.post("/api/librivox/import")
 def librivox_import(body: LibrivoxImport) -> dict[str, Any]:
+    quota.require_room()
     job_id = jobs.enqueue("librivox", f"LibriVox import {body.book_id}",
                           {"book_id": body.book_id, "options": body.options.model_dump()})
     return {"job_id": job_id}
@@ -466,6 +484,8 @@ def librivox_import(body: LibrivoxImport) -> dict[str, Any]:
 
 @app.post("/api/uploads/prepare")
 async def prepare_uploads(body: Annotated[UploadPrepare, Form()]) -> dict[str, Any]:
+    # Re-checks the cap after IdentityMiddleware's body-free check on Content-Length.
+    await run_in_threadpool(quota.require_room)
     files, title = body.files, body.title
     try:
         forge_options = PrepareOptions.model_validate(json.loads(body.options)).model_dump()
@@ -523,6 +543,7 @@ async def prepare_uploads(body: Annotated[UploadPrepare, Form()]) -> dict[str, A
 
 @app.post("/api/forge")
 def run_forge(body: ForgeRequest) -> dict[str, Any]:
+    quota.require_room()
     collection = library.get(body.slug)
     if not collection:
         raise fail(404, f"No collection named {body.slug}.")
@@ -572,6 +593,7 @@ def get_collection(slug: str, refresh: bool = False) -> dict[str, Any]:
 
 @app.post("/api/collections/{slug}/trim")
 def trim_collection(slug: str, body: TrimRequest) -> dict[str, Any]:
+    quota.require_room()
     if body.trim_head <= 0 and body.trim_tail <= 0:
         raise fail(400, "Enter seconds to cut from the start or the end.")
     collection = library.get(slug)
@@ -585,6 +607,7 @@ def trim_collection(slug: str, body: TrimRequest) -> dict[str, Any]:
 
 @app.post("/api/collections/{slug}/remove-ads")
 def remove_collection_ads(slug: str) -> dict[str, Any]:
+    quota.require_room()
     collection = library.get(slug)
     if not collection:
         raise fail(404, f"No collection named {slug}.")
@@ -839,6 +862,11 @@ def get_job(job_id: int) -> dict[str, Any]:
 
 @app.post("/api/jobs/{job_id}/retry")
 def retry_job(job_id: int) -> dict[str, Any]:
+    # A send adds no audio, so it can be retried at the cap.
+    if quota.limit() is not None:
+        failed = db.get_job(job_id)
+        if failed and failed.get("kind") != "push":
+            quota.require_room()
     try:
         retry_id = jobs.retry_failed_job(job_id)
     except jobs.PushRetryConflict as exc:
@@ -890,7 +918,7 @@ def dismiss_desk_rows(body: DeskDismissals) -> dict[str, float]:
 
 # ------------------------------------------------------------------- pages
 
-@app.get("/healthz")
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz() -> JSONResponse:
     return JSONResponse({"ok": True})
 

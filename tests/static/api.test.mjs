@@ -107,3 +107,26 @@ test("api() still reads a plain string detail", () => {
     )
   ));
 });
+
+test("a 401 announces the ended session once and still throws ApiError", async () => {
+  const originalWindow = globalThis.window;
+  const events = [];
+  globalThis.window = { dispatchEvent: (event) => events.push(event.type) };
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ detail: "Sign in required." }), {
+    status: 401,
+    headers: { "content-type": "application/json" },
+  });
+  try {
+    for (let call = 0; call < 2; call += 1) {
+      await assert.rejects(
+        () => api("/api/jobs"),
+        (error) => error instanceof ApiError && error.status === 401 && error.message === "Sign in required.",
+      );
+    }
+    assert.deepEqual(events, ["toniefi:session-ended"]);
+  } finally {
+    globalThis.fetch = original;
+    globalThis.window = originalWindow;
+  }
+});

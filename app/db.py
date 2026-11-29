@@ -6,10 +6,11 @@ import json
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import config
+from . import tenant, vault
 
 _lock = threading.Lock()
 _local = threading.local()
@@ -61,15 +62,33 @@ EMPTY_PLAYLIST_PICKS_MIGRATION = "2026-08-29-empty-playlist-picks"
 JOB_PROGRESS_PERCENT_MIGRATION = "2026-08-29-job-progress-percent"
 
 
+def _thread_connections() -> dict[Path, sqlite3.Connection]:
+    conns = getattr(_local, "conns", None)
+    if conns is None:
+        conns = _local.conns = {}
+    return conns
+
+
 def connect() -> sqlite3.Connection:
-    conn = getattr(_local, "conn", None)
+    """The calling thread's connection to the current user's database."""
+    path = tenant.db_path()
+    conns = _thread_connections()
+    conn = conns.get(path)
     if conn is None:
-        config.ensure_dirs()
-        conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False)
+        tenant.ensure_dirs()
+        conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
-        _local.conn = conn
+        conns[path] = conn
     return conn
+
+
+def close_thread_connections() -> None:
+    """Close and forget every connection the calling thread holds."""
+    conns = _thread_connections()
+    while conns:
+        _, conn = conns.popitem()
+        conn.close()
 
 
 def init() -> None:
@@ -233,14 +252,23 @@ def _migrate_empty_playlist_picks(conn: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------- settings
 
 def get_credentials() -> tuple[str, str]:
-    """Read the saved username and password from one locked snapshot."""
+    """Read the saved username and password from one locked snapshot.
+
+    A sealed password that cannot be opened reads as no saved pair at all.
+    """
     with _lock:
         rows = connect().execute(
             "SELECT key,value FROM settings WHERE key IN (?,?)",
             ("tonies_username", "tonies_password"),
         ).fetchall()
     values = {row["key"]: row["value"] for row in rows}
-    return values.get("tonies_username", ""), values.get("tonies_password", "")
+    username = values.get("tonies_username", "")
+    if "tonies_password" not in values:
+        return username, ""
+    password = vault.unseal(values["tonies_password"])
+    if password is None:
+        return "", ""
+    return username, password
 
 
 def replace_credentials(username: str, password: str) -> None:
@@ -251,7 +279,7 @@ def replace_credentials(username: str, password: str) -> None:
             conn.execute("BEGIN IMMEDIATE")
             for key, value in (
                 ("tonies_username", username),
-                ("tonies_password", password),
+                ("tonies_password", vault.seal(password)),
             ):
                 conn.execute(
                     "INSERT INTO settings(key,value) VALUES(?,?) "
@@ -637,10 +665,21 @@ def clone_failed_job(job_id: int) -> int:
             raise
 
 
-def claim_job() -> dict[str, Any] | None:
-    """Atomically move the oldest queued job to running."""
+def claim_job(max_running: int | None = None) -> dict[str, Any] | None:
+    """Atomically move the oldest queued job to running.
+
+    With max_running, claim nothing while this database already has that many
+    running jobs. The count and the claim share one lock hold, so two workers
+    cannot both see room for the last slot.
+    """
     conn = connect()
     with _lock:
+        if max_running is not None:
+            (running,) = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status='running'"
+            ).fetchone()
+            if running >= max_running:
+                return None
         row = conn.execute(
             "SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1"
         ).fetchone()

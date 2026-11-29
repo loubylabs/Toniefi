@@ -57,6 +57,42 @@ These are read by the application itself and work in both run modes.
 upload input has a different lifecycle from disposable downloads and transcodes, which are
 removed when their job finishes.
 
+## Multi-user settings
+
+None of these belong in a home install, and `.env.example` leaves them out on purpose. Setting
+`TONIEFI_AUTH_JWKS_URL` turns multi-user mode on; [multi-user.md](multi-user.md) explains what
+that means and what the proxy in front must do.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `TONIEFI_AUTH_JWKS_URL` | yes | Where the identity proxy publishes its signing keys (JWKS) |
+| `TONIEFI_AUTH_ISSUER` | yes | The `iss` claim every token must carry |
+| `TONIEFI_AUTH_AUDIENCE` | yes | The `aud` claim every token must carry |
+| `TONIEFI_AUTH_HEADER` | yes | The request header that carries the token. No default |
+| `TONIEFI_PUBLIC_ORIGIN` | yes | The one origin browsers use, as `scheme://host[:port]` with no path and no trailing slash, for example `https://tonie.example.com` |
+| `TONIEFI_SECRET_KEY` | yes | A Fernet key that encrypts stored myTonies passwords |
+| `TONIEFI_LOGOUT_URL` | no | Where the "Sign out" links (sidebar and Settings) go. Must be an absolute `http://` or `https://` URL. Unset hides the links |
+| `TONIEFI_USER_QUOTA_BYTES` | no | Each user's storage cap in bytes. Default `21474836480` (20 GiB); `0` means no cap |
+
+Make a secret key with
+`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+Keep it; without it every saved password reads as unset and each user must save theirs again.
+
+TonieFi refuses to start, with a message naming each problem, when:
+
+- any of the six required variables is unset while another one is set;
+- `TONIES_USERNAME` or `TONIES_PASSWORD` is set, because it would hand every user one myTonies
+  account;
+- `UPLOAD_STAGE_DIR` is set, because it would point every user at one staging folder;
+- `TONIEFI_SECRET_KEY` is not a valid Fernet key;
+- `TONIEFI_PUBLIC_ORIGIN` is not exactly what a browser sends as `Origin`: lower-case
+  `http` or `https`, the host, and a port only when it is not the scheme's default, with no path;
+- `TONIEFI_LOGOUT_URL` is set and is not an absolute `http://` or `https://` URL;
+- `TONIEFI_USER_QUOTA_BYTES` is not a whole number of bytes, zero or more.
+
+With none of the first six set, the other multi-user variables are ignored and the app runs as a
+home install.
+
 ## Storage limits
 
 | Limit | Value |
@@ -82,7 +118,8 @@ Removing saved credentials is idempotent and never touches environment variables
 Credentials saved through Settings are stored as **plain text** in the local SQLite database.
 Protect the data directory, or prefer the environment variables. The private password-grant login
 TonieFi uses does not support myTonies accounts with two-factor authentication. Passwords are
-never returned by any TonieFi API and are never placed back into a browser field.
+never returned by any TonieFi API and are never placed back into a browser field. In multi-user
+mode the saved password is encrypted instead; see [multi-user.md](multi-user.md).
 
 ## Running on Unraid
 

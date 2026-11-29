@@ -34,13 +34,12 @@ def test_the_error_keeps_the_counts_for_a_caller_to_read():
 
 
 def test_a_worker_failure_midway_reports_what_landed(monkeypatch, tmp_path):
-    from app import config, library
+    from app import config, library, tenant
 
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "toniefi.db")
-    config.ensure_dirs()
+    tenant.ensure_dirs()
 
     resolved = [
         ("a", {"name": "001.mp3", "title": "One", "seconds": 10, "size": 10}),

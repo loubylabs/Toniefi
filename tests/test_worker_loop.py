@@ -4,25 +4,18 @@ import sqlite3
 
 import pytest
 
-from app import config, db, jobs
+from app import config, db, jobs, tenant
 
 
 @pytest.fixture
 def isolated_db(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
-    db.init()
+    jobs.ensure_user(tenant.ROOT)
     yield tmp_path
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 @pytest.fixture
@@ -49,7 +42,9 @@ def test_worker_logs_how_long_a_job_waited(isolated_db, monkeypatch, capsys, sto
 
     jobs._worker()
 
-    assert f"Job {job_id} (push) started after " in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"Job {job_id} (push) started after " in out
+    assert "s queued user=home" in out
     assert db.get_job(job_id)["status"] == "done"
 
 
@@ -58,11 +53,11 @@ def test_worker_survives_a_failed_claim(isolated_db, monkeypatch, stop_after):
     real_claim = db.claim_job
     calls = []
 
-    def flaky_claim():
+    def flaky_claim(max_running=None):
         calls.append(1)
         if len(calls) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return real_claim()
+        return real_claim(max_running)
 
     monkeypatch.setattr(db, "claim_job", flaky_claim)
     monkeypatch.setattr(jobs, "_handle", lambda job: {})

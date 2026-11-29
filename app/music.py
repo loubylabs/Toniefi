@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import audio, config, ingest, library, podcast
+from . import audio, ingest, library, podcast, tenant
 
 TOLERANCE_SECONDS = 30
 SEARCH_RESULTS = 5
@@ -286,8 +286,8 @@ def _download(video_id: str, target: Path) -> str | None:
     stored one. yt-dlp can exit non-zero after it has written good audio, so
     the mp3 is the verdict, not the exit code.
     """
-    config.ensure_dirs()
-    with tempfile.TemporaryDirectory(dir=config.WORK_DIR) as tmpdir:
+    tenant.ensure_dirs()
+    with tempfile.TemporaryDirectory(dir=tenant.work_dir()) as tmpdir:
         scratch = Path(tmpdir)
         cmd = [
             "yt-dlp", "--no-playlist",

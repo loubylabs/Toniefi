@@ -3,6 +3,8 @@ uvicorn[standard]==0.34.0
 httpx==0.28.1
 python-multipart==0.0.20
 numpy==2.5.3
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2
 # Deliberately unpinned. yt-dlp ships fixes within days of a site changing its
 # player, so a pin here is a time bomb: an old release fails every YouTube URL
 # with "The page needs to be reloaded" and nothing else in the app can tell you

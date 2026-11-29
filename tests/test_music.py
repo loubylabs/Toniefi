@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import audio, config, db, library, main, music, prepare
+from app import audio, config, db, library, main, music, prepare, tenant
 
 from .conftest import capture_jobs, reply, spotify_page
 
@@ -492,7 +492,7 @@ def test_a_title_that_looks_like_a_flag_reaches_yt_dlp_as_one_search_argument(se
 
 
 def test_the_player_client_arguments_are_passed_through(search, monkeypatch):
-    monkeypatch.setattr(music.config, "YTDLP_PLAYER_CLIENTS", "android,web")
+    monkeypatch.setattr(config, "YTDLP_PLAYER_CLIENTS", "android,web")
     commands = search({"entries": [entry("abc", 164.0)]})
 
     music.find_video(song())
@@ -506,7 +506,7 @@ def test_the_player_client_arguments_are_passed_through(search, monkeypatch):
 @pytest.fixture
 def stage_ready(monkeypatch):
     """A real library and database under the test's tmp_path, with durations faked."""
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     monkeypatch.setattr(audio, "duration_seconds", lambda path: 10)
 
@@ -813,9 +813,10 @@ def lease_is_free() -> bool:
     acquired: list[bool] = []
 
     def probe() -> None:
-        acquired.append(library._manifest_lock.acquire(blocking=False))
+        lock = library._library_lock()
+        acquired.append(lock.acquire(blocking=False))
         if acquired[0]:
-            library._manifest_lock.release()
+            lock.release()
 
     thread = threading.Thread(target=probe)
     thread.start()
@@ -860,7 +861,7 @@ def test_finding_reports_each_song_with_a_measured_percent(stage_ready, web, you
 def test_the_download_lands_in_scratch_under_the_work_dir_and_moves_in_under_its_final_name(
     stage_ready, web, youtube, monkeypatch,
 ):
-    monkeypatch.setattr(music.config, "YTDLP_PLAYER_CLIENTS", "android,web")
+    monkeypatch.setattr(config, "YTDLP_PLAYER_CLIENTS", "android,web")
     serve_car_songs(web, youtube)
 
     result = music.import_music(PLAYLIST_URL, stage_id="music-argv", track_ids=["spotify:track:0001"])

@@ -6,26 +6,19 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, library, main
+from app import config, db, library, main, tenant
 
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     yield
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def make(title: str, stage: str = "forged") -> str:

@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, ingest, jobs, library, main
+from app import config, db, ingest, jobs, library, main, tenant
 
 STAGE_MARKER = ".toniefi-upload-stage.json"
 
@@ -19,20 +19,13 @@ def client() -> TestClient:
 
 @pytest.fixture
 def isolated_db(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
     db.init()
     yield tmp_path
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def upload_payload(stage: str) -> dict:
@@ -55,7 +48,7 @@ def upload_payload(stage: str) -> dict:
 
 
 def owned_stage(name: str, retained_at: float):
-    stage = config.upload_stage_dir() / name
+    stage = tenant.upload_stage_dir() / name
     stage.mkdir(parents=True)
     (stage / STAGE_MARKER).write_text(
         json.dumps({"retained_at": retained_at}),
@@ -65,7 +58,7 @@ def owned_stage(name: str, retained_at: float):
 
 
 def pause_sweep_after_discovery(monkeypatch, stage):
-    upload_root = config.upload_stage_dir()
+    upload_root = tenant.upload_stage_dir()
     path_type = type(upload_root)
     real_iterdir = path_type.iterdir
     discovered = threading.Event()
@@ -90,7 +83,7 @@ def capture_sweep_errors(errors):
 
 
 def test_upload_endpoint_stages_the_whole_selection_as_one_job(client, isolated_db, monkeypatch):
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     response = client.post(
         "/api/uploads/prepare",
         files=[
@@ -127,7 +120,7 @@ def test_upload_endpoint_stages_the_whole_selection_as_one_job(client, isolated_
         "chapter-one.mp3",
         "chapter-two.mp3",
     ]
-    stage = config.upload_stage_dir() / job["payload"]["stage"]
+    stage = tenant.upload_stage_dir() / job["payload"]["stage"]
     assert [(stage / item["stored"]).read_bytes() for item in job["payload"]["files"]] == [b"one", b"two"]
     assert json.loads((stage / STAGE_MARKER).read_text(encoding="utf-8")) == {
         "retained_at": 2_000_000,
@@ -141,10 +134,10 @@ def test_worker_startup_sweeps_only_expired_owned_upload_staging(monkeypatch, is
     active = owned_stage("upload-active", now - (24 * 60 * 60) - 1)
     db.create_job("upload_prepare", "Active upload", {"stage": active.name})
     retained = owned_stage("upload-retained", now - (24 * 60 * 60) + 1)
-    unrelated = config.upload_stage_dir() / "upload-unrelated"
+    unrelated = tenant.upload_stage_dir() / "upload-unrelated"
     unrelated.mkdir()
     (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     monkeypatch.setattr(config, "WORKER_THREADS", 0)
     jobs._stop.clear()
 
@@ -199,7 +192,7 @@ def test_restart_renews_only_newly_interrupted_upload_staging_before_sweep(
     )
     db.update_job(interrupted, status="running")
     db.update_job(historical, status="failed", error="older failure")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     monkeypatch.setattr(config, "WORKER_THREADS", 0)
     jobs._stop.clear()
 
@@ -220,7 +213,7 @@ def test_restart_renews_only_newly_interrupted_upload_staging_before_sweep(
 
 def test_concurrent_sweep_cannot_remove_a_leased_old_stage(monkeypatch, isolated_db):
     now = 2_000_000
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     _, stage = jobs.create_upload_stage()
     (stage / STAGE_MARKER).write_text(
         json.dumps({"retained_at": now - (24 * 60 * 60) - 1}),
@@ -241,7 +234,7 @@ def test_sweep_rechecks_upload_job_ownership_after_stage_discovery(
     isolated_db,
 ):
     now = 2_000_000
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     stage_name, stage = jobs.create_upload_stage()
     (stage / STAGE_MARKER).write_text(
         json.dumps({"retained_at": now - (24 * 60 * 60) - 1}),
@@ -285,7 +278,7 @@ def test_sweep_rechecks_retry_job_ownership_after_stage_discovery(
         upload_payload(stage.name),
     )
     db.update_job(failed_id, status="failed", error="Forge unavailable")
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
     discovered, resume = pause_sweep_after_discovery(monkeypatch, stage)
     sweep_errors = []
     sweep = threading.Thread(target=capture_sweep_errors, args=(sweep_errors,))
@@ -310,7 +303,7 @@ def test_sweep_removes_expired_unleased_unreferenced_owned_stage(
 ):
     now = 2_000_000
     stage = owned_stage("upload-expired-unowned", now - (24 * 60 * 60) - 1)
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
 
     jobs.sweep_upload_staging()
 
@@ -324,7 +317,7 @@ def test_upload_endpoint_sweeps_expired_staging_before_accepting_a_batch(
 ):
     now = 2_000_000
     expired = owned_stage("upload-expired", now - (24 * 60 * 60) - 1)
-    monkeypatch.setattr(jobs, "_now", lambda: now, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: now)
 
     response = client.post(
         "/api/uploads/prepare",
@@ -348,14 +341,14 @@ def test_upload_stream_renews_the_stage_heartbeat_for_each_chunk(
         tick += 1
         return current
 
-    monkeypatch.setattr(jobs, "_now", clock, raising=False)
+    monkeypatch.setattr(jobs, "_now", clock)
     response = client.post(
         "/api/uploads/prepare",
         files=[("files", ("story.mp3", b"x" * (2 * 1024 * 1024 + 1), "audio/mpeg"))],
     )
 
     assert response.status_code == 200
-    stage = config.upload_stage_dir() / db.get_job(response.json()["job_id"])["payload"]["stage"]
+    stage = tenant.upload_stage_dir() / db.get_job(response.json()["job_id"])["payload"]["stage"]
     assert json.loads((stage / STAGE_MARKER).read_text(encoding="utf-8")) == {
         "retained_at": 2_000_003,
     }
@@ -394,7 +387,7 @@ def test_upload_failure_releases_and_removes_its_pre_job_stage(
         json.dumps({"retained_at": 1_000_000}),
         encoding="utf-8",
     )
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     jobs.sweep_upload_staging()
     assert not stage.exists()
 
@@ -410,7 +403,7 @@ def test_upload_endpoint_rejects_more_than_500_files_without_staging(client, iso
 
     assert response.status_code == 400
     assert response.json()["detail"] == "A collection can contain at most 500 uploaded files."
-    assert list(config.upload_stage_dir().iterdir()) == []
+    assert list(tenant.upload_stage_dir().iterdir()) == []
 
 
 def test_upload_endpoint_rejects_total_bytes_over_the_limit_and_removes_staging(
@@ -418,7 +411,7 @@ def test_upload_endpoint_rejects_total_bytes_over_the_limit_and_removes_staging(
     isolated_db,
     monkeypatch,
 ):
-    monkeypatch.setattr(jobs, "UPLOAD_MAX_BYTES", 5, raising=False)
+    monkeypatch.setattr(jobs, "UPLOAD_MAX_BYTES", 5)
 
     response = client.post(
         "/api/uploads/prepare",
@@ -433,7 +426,7 @@ def test_upload_endpoint_rejects_total_bytes_over_the_limit_and_removes_staging(
         "The selected files exceed the upload limit of 5 bytes. "
         "Choose fewer or smaller files and submit the collection again."
     )
-    assert list(config.upload_stage_dir().iterdir()) == []
+    assert list(tenant.upload_stage_dir().iterdir()) == []
 
 
 def test_import_upload_streams_a_path_to_one_deterministic_target(monkeypatch, isolated_db):
@@ -467,7 +460,7 @@ def test_import_upload_streams_a_path_to_one_deterministic_target(monkeypatch, i
 
 
 def test_upload_job_imports_every_file_checkpoints_then_forges(monkeypatch, isolated_db):
-    stage = config.upload_stage_dir() / "upload-batch"
+    stage = tenant.upload_stage_dir() / "upload-batch"
     stage.mkdir(parents=True)
     (stage / "000.mp3").write_bytes(b"one")
     (stage / "001.mp3").write_bytes(b"two")
@@ -524,7 +517,7 @@ def test_upload_job_imports_every_file_checkpoints_then_forges(monkeypatch, isol
 
 
 def test_upload_import_failure_keeps_hidden_collection_for_retry(monkeypatch, isolated_db):
-    stage = config.upload_stage_dir() / "upload-failure"
+    stage = tenant.upload_stage_dir() / "upload-failure"
     stage.mkdir(parents=True)
     (stage / "000.mp3").write_bytes(b"one")
     (stage / "001.mp3").write_bytes(b"two")
@@ -564,7 +557,7 @@ def test_upload_failure_refreshes_the_24_hour_staging_retention_clock(monkeypatc
     (stage / "000.mp3").write_bytes(b"one")
     (stage / "001.mp3").write_bytes(b"two")
     payload = upload_payload(stage.name)
-    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000, raising=False)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
     monkeypatch.setattr(jobs.db, "update_job", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         jobs.ingest,
@@ -599,7 +592,7 @@ def test_upload_retry_after_staging_expiry_gives_resubmission_guidance(monkeypat
 
 
 def test_upload_retry_resumes_at_forge_without_importing_or_enqueuing(monkeypatch, isolated_db):
-    stage = config.upload_stage_dir() / "upload-retry"
+    stage = tenant.upload_stage_dir() / "upload-retry"
     stage.mkdir(parents=True)
     collection_stage = library.begin_collection_stage(
         stage.name,

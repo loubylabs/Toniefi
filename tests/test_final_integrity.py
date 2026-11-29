@@ -8,29 +8,22 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, forge, ingest, jobs, library, main, prepare, push, tonies
+from app import config, db, forge, ingest, jobs, library, main, prepare, push, tenant, tonies
 
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", tmp_path / "data" / "upload-staging", raising=False)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "portal.db")
+    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", tmp_path / "data" / "upload-staging")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
     monkeypatch.setattr(config, "TONIE_HEADROOM_SECONDS", 30)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     yield tmp_path
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def make_collection(title: str = "Bedtime Story", *, stage: str = "extracted") -> str:
@@ -612,6 +605,14 @@ def request_with_invalid_collection_slug(client, route, slug, encoded_slug):
     if route == "audio":
         return client.get(f"{base}/tracks/one.mp3/audio")
     raise AssertionError(f"Unhandled API route {route}")
+
+
+@pytest.mark.parametrize("route", ["rename-collection", "reorder", "rename-track", "delete-track"])
+def test_a_manifest_change_to_a_missing_collection_is_404(isolated, route):
+    client = TestClient(main.app, raise_server_exceptions=False)
+    response = request_with_invalid_collection_slug(client, route, "never-prepared", "never-prepared")
+    assert (response.status_code, response.json()) == (404, {"detail": "No collection named never-prepared."})
+    assert not (config.LIBRARY_DIR / "never-prepared").exists()
 
 
 @pytest.mark.parametrize("route", INVALID_API_SLUG_ROUTES)

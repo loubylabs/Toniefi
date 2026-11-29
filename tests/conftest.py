@@ -8,27 +8,35 @@ from typing import Callable
 import httpx
 import pytest
 
-from app import config, db, ingest, main, podcast
+from app import auth, config, db, ingest, jobs, main, podcast, tenant
 
 Answer = Callable[[httpx.Request], httpx.Response]
 
 
-def _drop_cached_connection() -> None:
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+def reset_registry() -> None:
+    """Forget every known user, as a freshly started process would."""
+    with tenant._registry_lock:
+        tenant._registry.clear()
+    with jobs._ensure_lock:
+        jobs._ensured.clear()
+    with jobs._cursor_lock:
+        jobs._cursor = 0
 
 
 @pytest.fixture(autouse=True)
 def _isolated_database(monkeypatch, tmp_path):
-    _drop_cached_connection()
+    db.close_thread_connections()
+    reset_registry()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "toniefi.db")
+    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", None)
+    for name in ("AUTH_JWKS_URL", "AUTH_ISSUER", "AUTH_AUDIENCE", "AUTH_HEADER",
+                 "PUBLIC_ORIGIN", "SECRET_KEY", "LOGOUT_URL"):
+        monkeypatch.setattr(config, name, "")
+    auth.reset_keys()
     yield
-    _drop_cached_connection()
+    db.close_thread_connections()
 
 
 def reply(body: str | bytes = b"", status: int = 200, content_type: str = "text/html") -> Answer:

@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from app import config, db, jobs, library, main, push
+from app import config, db, jobs, library, main, push, tenant
 
 
 class ObservableRLock:
@@ -44,16 +44,12 @@ class ObservableRLock:
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     slug = library.create("Night Stories")
     path = config.LIBRARY_DIR / slug
@@ -68,10 +64,7 @@ def isolated(monkeypatch, tmp_path):
     ]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     yield slug
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def batch_body(slug: str) -> dict:
@@ -371,7 +364,7 @@ def test_the_multipart_upload_form_refuses_an_unknown_field(isolated):
     assert response.status_code == 422
     assert [error["loc"] for error in response.json()["detail"]] == [["body", "group_index"]]
     assert db.jobs_for_refresh() == []
-    assert list(config.upload_stage_dir().iterdir()) == []
+    assert list(tenant.upload_stage_dir().iterdir()) == []
 
 
 def test_old_single_push_endpoint_is_retired(isolated):
@@ -681,7 +674,7 @@ def test_collection_lease_blocks_local_mutation_from_remote_read_through_upload(
 
     cloud = PausedCloud()
     monkeypatch.setattr(push, "client_from_settings", lambda: cloud)
-    monkeypatch.setattr(library, "_manifest_lock", ObservableRLock(mutation_contended))
+    monkeypatch.setitem(library._library_locks, config.LIBRARY_DIR.resolve(), ObservableRLock(mutation_contended))
     payload = {**body["assignments"][0], "replace": True}
 
     def run_push():

@@ -18,29 +18,22 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import archive, config, db, library, main
+from app import archive, config, db, library, main, tenant
 
 
 @pytest.fixture
 def isolated(monkeypatch, tmp_path):
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", tmp_path / "data" / "upload-staging", raising=False)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "portal.db")
+    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", tmp_path / "data" / "upload-staging")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
     monkeypatch.setattr(config, "TONIE_HEADROOM_SECONDS", 30)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     yield tmp_path
-    connection = getattr(db._local, "conn", None)
-    if connection is not None:
-        connection.close()
-        del db._local.conn
+    db.close_thread_connections()
 
 
 def make_collection(title: str = "Peter Pan", *, cover: str | None = "cover.jpg") -> str:

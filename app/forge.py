@@ -18,7 +18,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import adcut, audio, config, ingest, library, podcast
+from . import adcut, audio, config, ingest, library, podcast, tenant
 
 Progress = Callable[..., None]
 """A progress reporter: progress(message) or progress(message, percent).
@@ -237,7 +237,7 @@ def remove_ads(slug: str, *, operation_id: str, progress: Progress = _noop) -> d
     again once the lock is held.
     """
     # A tmp* name lets the startup sweep remove it after a hard stop.
-    scratch = Path(tempfile.mkdtemp(prefix="tmp-remove-ads-", dir=config.WORK_DIR))
+    scratch = Path(tempfile.mkdtemp(prefix="tmp-remove-ads-", dir=tenant.work_dir()))
     try:
         manifest = _remove_ads_target(slug, operation_id)
         if manifest.get("forge_operation_id") == operation_id:
