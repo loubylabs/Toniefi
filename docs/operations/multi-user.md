@@ -60,6 +60,10 @@ The variables, and what makes TonieFi refuse to start, are in
 [configuration.md](configuration.md#multi-user-settings). A partial configuration stops the
 process; it never half-enables the mode.
 
+The home install's `docker-compose.yml` passes `UPLOAD_STAGE_DIR`, which multi-user mode refuses,
+so it cannot be used as-is. Start the image with your own `docker run` or compose file that does
+not set `UPLOAD_STAGE_DIR`; the image itself leaves it unset.
+
 ## Outbound network
 
 TonieFi fetches whatever HTTP address a user gives it as a source, as it does in a home install.

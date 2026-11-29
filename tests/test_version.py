@@ -53,3 +53,10 @@ def test_publish_workflow_only_creates_sha_image_tags():
     assert "type=sha,prefix=sha-" in workflow
     assert "type=semver" not in workflow
     assert 'tags: ["v*"]' not in workflow
+
+
+def test_image_does_not_set_the_upload_stage_dir():
+    # Multi-user mode refuses UPLOAD_STAGE_DIR at startup, so the stock image must leave it unset.
+    dockerfile = (Path(__file__).parents[1] / "Dockerfile").read_text()
+
+    assert "UPLOAD_STAGE_DIR=" not in dockerfile
