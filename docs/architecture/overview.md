@@ -280,4 +280,5 @@ covered in [multi-user.md](../operations/multi-user.md).
   myTonies password (Fernet) before it is written. A stored value that cannot be decrypted reads as
   "no saved credentials".
 - **The storage cap gates starting work.** `app/quota.py` measures a user's library plus upload
-  staging and refuses to start more work at the cap. See the [API](api.md#multi-user-responses).
+  staging and refuses to start more work at the cap, both when it is requested and when the worker
+  starts each queued job. See the [API](api.md#multi-user-responses).

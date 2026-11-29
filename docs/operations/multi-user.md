@@ -81,8 +81,10 @@ This is the operator's job and TonieFi does not do it.
   reads as unset; users save theirs again, and nothing crashes. `TONIES_USERNAME` and
   `TONIES_PASSWORD` must stay unset.
 - `TONIEFI_USER_QUOTA_BYTES` caps each user's library plus upload staging (default 20 GiB, `0` for
-  no cap). The cap stops new work that adds audio, with `413`, once a user is at it. It never stops
-  a running job, so a user can pass it by one batch. Sending to a Tonie, playing, downloading,
+  no cap). The cap stops new work that adds audio, with `413`, once a user is at it, and is checked
+  again as each queued job starts: a job that starts with its user at the cap fails with the same
+  message. It never stops a running job, so a user can pass it only by what their already-running
+  jobs add, at most `max(1, WORKER_THREADS - 1)` jobs. Sending to a Tonie, playing, downloading,
   renaming, starring and deleting always work. An upload with a cap set must declare its size
   (`411` otherwise) and is refused before its body is read.
 - A user may have at most `max(1, WORKER_THREADS - 1)` jobs running at once, so one user's long

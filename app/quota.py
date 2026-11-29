@@ -1,7 +1,8 @@
 """Each user's storage cap in multi-user mode.
 
-The cap gates starting work that adds audio; it never stops a running job, so
-a user can overshoot by one batch. Usage is the size of the files under the
+The cap is checked when work that adds audio is requested and again when each
+job starts; it never stops a running job, so a user passes it only by what
+their already-running jobs add. Usage is the size of the files under the
 user's library and upload staging folders, measured fresh on each gated request
 (only the figure shown in status is cached briefly).
 """
@@ -87,12 +88,24 @@ def full_detail(used: int, cap: int) -> str:
             "Delete a story to make room.")
 
 
-def require_room(extra: int = 0) -> None:
-    """Refuse with 413 when the current user is at the cap, or `extra` bytes would pass it."""
+class LibraryFull(Exception):
+    """The current user is at the cap; the message is the text a user sees."""
+
+
+def check_room(extra: int = 0) -> None:
+    """Raise LibraryFull when the current user is at the cap, or `extra` bytes would pass it."""
     cap = limit()
     if cap is None:
         return
     current = used()
     full = current + extra >= cap if extra == 0 else current + extra > cap
     if full:
-        raise HTTPException(413, full_detail(current, cap))
+        raise LibraryFull(full_detail(current, cap))
+
+
+def require_room(extra: int = 0) -> None:
+    """check_room for a request: refuse with 413 and the same text."""
+    try:
+        check_room(extra)
+    except LibraryFull as exc:
+        raise HTTPException(413, str(exc)) from None

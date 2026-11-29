@@ -83,8 +83,11 @@ The `413` gate covers `POST /api/prepare`, `/api/librivox/import`, `/api/uploads
 `POST /api/jobs/{id}/retry` for every job kind except a send. Sending to a Tonie, playing,
 downloading, renaming, starring and deleting are never refused for size. An upload is refused
 before its body is read: the proxy-facing middleware compares the usage plus the declared
-`Content-Length` with the cap, so a refused upload costs no disk. A running job is never stopped
-for passing the cap, so a user can overshoot by one batch. Sizes in the message use base 1024
+`Content-Length` with the cap, so a refused upload costs no disk. The worker checks the cap again
+before each queued job except a send starts; a job whose user is at the cap fails with the same
+message as its `error` and does not run. A running job is never stopped for passing the cap, so a
+user can pass it only by what their already-running jobs add, at most
+`max(1, WORKER_THREADS - 1)` jobs. Sizes in the message use base 1024
 with units B, KB, MB, GB and TB, one decimal below 10 and none from 10 up (`2.0 KB`, `3.2 GB`,
 `20 GB`).
 

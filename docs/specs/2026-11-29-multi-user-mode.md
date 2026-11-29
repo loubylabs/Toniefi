@@ -217,8 +217,12 @@ mode.
   handles `POST /api/uploads/prepare` in multi-user mode with a cap set: no `Content-Length` is
   `411 {"detail": "Upload size is required."}`; usage plus `Content-Length` over the cap is the
   `413` above. Neither reads the body.
-- A running job is never stopped for passing the cap. The cap is a gate on starting work, so a
-  user can overshoot by one batch. That is accepted.
+- The cap is checked when work is requested and again when each job starts: before a claimed job
+  of any kind except `push` runs its handler, the worker checks its user's usage, and a user at or
+  over the cap fails the job with the `413` detail text as its error. A refused upload job keeps
+  its staged files for the retention window, as a failed upload does.
+- A running job is never stopped for passing the cap, so a user can pass it only by what their
+  already-running jobs add (at most `max(1, WORKER_THREADS - 1)` jobs). That is accepted.
 - Sending to a Tonie, playing, downloading, renaming, starring, and deleting always work.
 
 ### API and front end

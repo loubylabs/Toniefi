@@ -16,7 +16,6 @@ import time
 
 import httpx
 import jwt
-from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
@@ -225,7 +224,7 @@ def _upload_refusal(headers: Headers) -> JSONResponse | None:
     if len(declared) != 1 or not (declared[0].isascii() and declared[0].isdigit()):
         return JSONResponse(UPLOAD_SIZE_REQUIRED, status_code=411)
     try:
-        quota.require_room(int(declared[0]))
-    except HTTPException as full:
-        return JSONResponse({"detail": full.detail}, status_code=full.status_code)
+        quota.check_room(int(declared[0]))
+    except quota.LibraryFull as full:
+        return JSONResponse({"detail": str(full)}, status_code=413)
     return None

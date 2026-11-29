@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 from uuid import uuid4
 
-from . import audio, config, db, forge, ingest, library, prepare, push, tenant
+from . import audio, config, db, forge, ingest, library, prepare, push, quota, tenant
 
 _threads: list[threading.Thread] = []
 _stop = threading.Event()
@@ -476,19 +476,43 @@ def _worker() -> None:
         if claimed is None:
             _stop.wait(1.5)
             continue
-        user, job = claimed
-        with tenant.use(user):
-            waited = time.time() - job["created_at"]
-            print(f"Job {job['id']} ({job['kind']}) started after {waited:.1f}s queued "
-                  f"user={user.id or 'home'}", flush=True)
-            try:
-                result = _handle(job)
-                db.update_job(job["id"], status="done", progress="Finished",
-                              result=result or {}, error="")
-            except Exception as exc:  # noqa: BLE001 - surfaced to the UI verbatim
-                traceback.print_exc()
-                db.update_job(job["id"], status="failed",
-                              error=str(exc) or exc.__class__.__name__)
+        _run(*claimed)
+
+
+def _check_room(job: dict) -> None:
+    """Refuse a job that would add audio once its owner is at the cap.
+
+    The request was gated when it was queued, but a user can queue many jobs
+    while under the cap, so each one is checked again as it starts. Sending to
+    a Tonie adds nothing, so it always runs. A refused upload keeps its staged
+    files for the retention window, as a failed one does.
+    """
+    if job["kind"] == "push":
+        return
+    try:
+        quota.check_room()
+    except quota.LibraryFull:
+        stage_name = (job.get("payload") or {}).get("stage")
+        if job["kind"] == "upload_prepare" and isinstance(stage_name, str):
+            mark_upload_stage(tenant.upload_stage_dir() / stage_name)
+        raise
+
+
+def _run(user: tenant.User, job: dict) -> None:
+    """Run one claimed job as its owner and record how it ended."""
+    with tenant.use(user):
+        waited = time.time() - job["created_at"]
+        print(f"Job {job['id']} ({job['kind']}) started after {waited:.1f}s queued "
+              f"user={user.id or 'home'}", flush=True)
+        try:
+            _check_room(job)
+            result = _handle(job)
+            db.update_job(job["id"], status="done", progress="Finished",
+                          result=result or {}, error="")
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI verbatim
+            traceback.print_exc()
+            db.update_job(job["id"], status="failed",
+                          error=str(exc) or exc.__class__.__name__)
 
 
 def _recover() -> None:

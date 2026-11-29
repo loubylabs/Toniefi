@@ -378,3 +378,96 @@ def test_usage_counts_library_and_staging_without_following_symlinks(mu, tmp_pat
         (tenant.library_dir() / "linked-dir").symlink_to(outside, target_is_directory=True)
         (tenant.library_dir() / "linked-file").symlink_to(outside / "big.bin")
         assert quota.used() == 150
+
+
+@pytest.fixture
+def handled(monkeypatch):
+    """Replace every job handler with one that records the label it ran."""
+    calls: list[str] = []
+
+    def handle(job):
+        calls.append(job["label"])
+        return {}
+
+    monkeypatch.setattr(jobs, "_handle", handle)
+    return calls
+
+
+def queue(email: str | None, kind: str, payload: dict | None = None) -> int:
+    user = tenant.user_for(email) if email else tenant.ROOT
+    jobs.ensure_user(user)
+    with tenant.use(user):
+        return db.create_job(kind, f"{email or 'home'} {kind}", payload or {})
+
+
+def run_next() -> None:
+    user, job = jobs._claim_next()
+    jobs._run(user, job)
+
+
+def job_row(email: str | None, job_id: int) -> dict:
+    with tenant.use(tenant.user_for(email) if email else tenant.ROOT):
+        return db.get_job(job_id)
+
+
+def test_a_queued_import_for_a_user_at_the_cap_fails_without_running(mu, handled):
+    job_id = queue(ANN, "prepare_url")
+    fill_to_cap(ANN)
+    run_next()
+    job = job_row(ANN, job_id)
+    assert (job["status"], job["error"]) == ("failed", FULL)
+    assert handled == []
+
+
+def test_a_queued_send_for_a_user_at_the_cap_still_runs(mu, handled):
+    job_id = queue(ANN, "push")
+    fill_to_cap(ANN)
+    run_next()
+    assert job_row(ANN, job_id)["status"] == "done"
+    assert handled == [f"{ANN} push"]
+
+
+def test_a_queued_upload_refused_at_the_cap_keeps_its_stage_for_the_retention_window(
+    mu, handled, monkeypatch
+):
+    user = tenant.user_for(ANN)
+    jobs.ensure_user(user)
+    monkeypatch.setattr(jobs, "_now", lambda: 1_000_000)
+    with tenant.use(user):
+        _, stage = jobs.create_upload_stage()
+        job_id = jobs.enqueue_upload_stage(stage, "Upload", {"files": []})
+    fill_to_cap(ANN)
+    monkeypatch.setattr(jobs, "_now", lambda: 2_000_000)
+    run_next()
+    job = job_row(ANN, job_id)
+    assert (job["status"], job["error"]) == ("failed", FULL)
+    assert handled == []
+    marker = json.loads((stage / jobs.UPLOAD_STAGE_MARKER).read_text(encoding="utf-8"))
+    assert marker == {"retained_at": 2_000_000}
+
+
+def test_a_cap_of_zero_never_refuses_a_queued_job(mu, handled, monkeypatch):
+    job_id = queue(ANN, "prepare_url")
+    fill_to_cap(ANN)
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", 0)
+    run_next()
+    assert job_row(ANN, job_id)["status"] == "done"
+
+
+def test_home_mode_never_refuses_a_queued_job(monkeypatch, handled):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", 1)
+    job_id = queue(None, "prepare_url")
+    (tenant.library_dir() / "padding.bin").write_bytes(b"x" * 10)
+    run_next()
+    assert job_row(None, job_id)["status"] == "done"
+
+
+def test_anns_full_library_does_not_stop_bobs_queued_job(mu, handled):
+    anns = queue(ANN, "prepare_url")
+    bobs = queue(BOB, "prepare_url")
+    fill_to_cap(ANN)
+    run_next()
+    run_next()
+    assert job_row(ANN, anns)["status"] == "failed"
+    assert job_row(BOB, bobs)["status"] == "done"
+    assert handled == [f"{BOB} prepare_url"]
