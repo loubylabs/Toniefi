@@ -427,9 +427,10 @@ def ensure_user(user: tenant.User) -> None:
         if user in _ensured:
             return
         with tenant.use(user):
-            tenant.register(user)
             tenant.ensure_dirs()
             db.init()
+            # Last, so a worker never sees a registered user with no schema.
+            tenant.register(user)
         _ensured.add(user)
 
 
