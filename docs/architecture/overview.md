@@ -29,6 +29,10 @@ browser never cancels work.
 | `app/push.py` | Confirmed sends and canonical chapter-list writes |
 | `app/jobs.py` | SQLite-backed background worker and retry rules |
 | `app/db.py` | Job state and settings storage |
+| `app/tenant.py` | The current user, and the only place that turns it into library, work, database and upload-staging paths |
+| `app/auth.py` | Multi-user mode: verifies the identity proxy's token and sets the current user per request |
+| `app/quota.py` | Multi-user mode: each user's storage cap and size formatting |
+| `app/vault.py` | Multi-user mode: encrypts stored myTonies passwords |
 
 The former manual probe, single-URL import route, five-step wizard, and one-job browser watcher
 have all been retired. New preparation enters through `/api/prepare`, `/api/librivox/import`, or
@@ -240,3 +244,40 @@ and the audio files that will be removed.
 The closing check is what covers a writer rewriting a file **in place** while it is being read. The
 descriptor stays valid through that, so a single check before the loop saw nothing wrong and the
 download finished as a valid zip holding half of each version behind an index describing neither.
+
+## Users and isolation
+
+A home install has one built-in user whose folders are the base directories, so nothing below
+changes it. The same code serves many users when `TONIEFI_AUTH_JWKS_URL` is set. Operating it is
+covered in [multi-user.md](../operations/multi-user.md).
+
+- **The current user is a context variable.** `app/tenant.py` holds it and is the only place that
+  turns it into paths: `library_dir()`, `work_dir()`, `db_path()` and `upload_stage_dir()`. Home
+  mode defaults to the built-in user. Multi-user mode has no default, so a code path that forgets
+  to set a user raises instead of writing into a shared folder.
+- **One data root per user.** The user id is `u_` plus the first 16 hex characters of the SHA-256
+  of the lower-cased email. A user's collections live in `LIBRARY_DIR/<id>`, scratch in
+  `WORK_DIR/<id>`, and the database and upload staging in `DATA_DIR/users/<id>`. Their own SQLite
+  file means no query needs a `user_id` filter, so a missed filter cannot leak data.
+  `DATA_DIR/users/<id>/user.json` records the email so an operator can tell whose folder is whose;
+  it is never read to decide access.
+- **The middleware sets the user.** `app/auth.py` is a pure ASGI middleware, so the user is set in
+  the request's own task, is copied into the thread that runs a sync route, and also covers the
+  mounted `/static` app. It verifies the signed token, refuses cross-site writes, and refuses an
+  over-cap upload before reading its body. Handlers that start their own threads must carry the
+  context across themselves; none do today.
+- **One connection per thread per database.** `db.connect()` keeps a connection for each database
+  path a thread has used.
+- **The worker pool rotates across users.** The shared `WORKER_THREADS` pool walks a registry of
+  known users from a shared cursor, claims the first user's oldest queued job, and resumes at the
+  next user after it. A user with fifty queued jobs and a user with one therefore alternate. In
+  multi-user mode one user may run at most `max(1, WORKER_THREADS - 1)` jobs at once, counted
+  inside the same locked step that claims, so one user's imports cannot hold every thread. Startup
+  recovery runs once for every user folder present.
+- **One library lock per root.** The manifest lock is looked up by `tenant.library_dir()`, so one
+  user's long import does not block another user's Library page.
+- **Credentials are sealed.** With `TONIEFI_SECRET_KEY` set, `app/vault.py` encrypts the saved
+  myTonies password (Fernet) before it is written. A stored value that cannot be decrypted reads as
+  "no saved credentials".
+- **The storage cap gates starting work.** `app/quota.py` measures a user's library plus upload
+  staging and refuses to start more work at the cap. See the [API](api.md#multi-user-responses).

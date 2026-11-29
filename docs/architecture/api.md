@@ -1,13 +1,16 @@
 # HTTP API
 
-Every endpoint is unauthenticated and speaks JSON unless noted. TonieFi has no application-level
-access control, so treat network reachability as the only gate and do not expose it.
+Every endpoint speaks JSON unless noted. In a home install every endpoint is unauthenticated:
+TonieFi has no application-level access control there, so treat network reachability as the only
+gate and do not expose it. In [multi-user mode](../operations/multi-user.md) an identity proxy
+signs every request, and the API adds the responses described under
+[Multi-user responses](#multi-user-responses).
 
 ## Route map
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/status` | Version, build, paths, capacity, tool availability, credential source |
+| `GET` | `/api/status` | Version, build, paths, capacity, tool availability, credential source, signed-in user and storage |
 | `POST` | `/api/settings/credentials` | Save a myTonies credential pair locally |
 | `DELETE` | `/api/settings/credentials` | Remove locally saved credentials (idempotent) |
 | `POST` | `/api/settings/test` | Test the active credentials against the Tonie Cloud |
@@ -48,6 +51,42 @@ access control, so treat network reachability as the only gate and do not expose
 `GET /api/status` includes `build`, the seven-character label for the deployed Git commit, and
 `build_url`, the GitHub commit page for it. Source checkouts with no injected commit report
 `development` for `build` and `null` for `build_url`. The app has no separate version number.
+
+Four fields differ between the two modes:
+
+| Field | Home | Multi-user |
+|---|---|---|
+| `user` | `null` | `{"email": "..."}` |
+| `logout_url` | `null` | `TONIEFI_LOGOUT_URL`, or `null` when it is unset |
+| `storage` | `null` | `{"used_bytes", "quota_bytes"}`; `quota_bytes` is `null` when there is no cap |
+| `library_dir`, `upload_stage_dir` | the configured paths | `null`: server paths are not shown to users |
+
+`storage.used_bytes` is the size of the user's library folder plus their upload staging folder. The
+status reuses a measurement for up to 10 seconds; the `413` gates always measure fresh.
+
+## Multi-user responses
+
+These apply only in multi-user mode. Home mode never returns them.
+
+| Status | Body `detail` | When |
+|---|---|---|
+| `401` | `Sign in required.` | The token header is missing, repeated, unsigned by a known key, expired, for the wrong issuer or audience, or has no `email`. Any route can answer it, including `/static`. The front end shows one "Your session ended." page for it. |
+| `403` | `Cross-site request refused.` | A request other than `GET`, `HEAD` or `OPTIONS` carries an `Origin` header that is not exactly `TONIEFI_PUBLIC_ORIGIN`. |
+| `411` | `Upload size is required.` | `POST /api/uploads/prepare` with a storage cap set and no usable `Content-Length`. |
+| `413` | `Your library is full (<used> of <cap>). Delete a story to make room.` | The user is at or over their cap, and the request would start work that adds audio. |
+
+`GET` and `HEAD` `/healthz` answer without a token. A WebSocket connection is refused; the app has
+none.
+
+The `413` gate covers `POST /api/prepare`, `/api/librivox/import`, `/api/uploads/prepare`,
+`/api/forge`, `/api/collections/{slug}/trim`, `/api/collections/{slug}/remove-ads`, and
+`POST /api/jobs/{id}/retry` for every job kind except a send. Sending to a Tonie, playing,
+downloading, renaming, starring and deleting are never refused for size. An upload is refused
+before its body is read: the proxy-facing middleware compares the usage plus the declared
+`Content-Length` with the cap, so a refused upload costs no disk. A running job is never stopped
+for passing the cap, so a user can overshoot by one batch. Sizes in the message use base 1024
+with units B, KB, MB, GB and TB, one decimal below 10 and none from 10 up (`2.0 KB`, `3.2 GB`,
+`20 GB`).
 
 ## Saved Forge defaults
 

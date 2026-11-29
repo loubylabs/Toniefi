@@ -295,6 +295,28 @@ svg {
   text-decoration: underline;
 }
 
+.user-summary {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-inline: var(--space-4);
+  color: var(--bookcloth-muted);
+  font-size: var(--type-sm);
+}
+
+.user-summary[hidden],
+.user-summary a[hidden] {
+  display: none;
+}
+
+.user-summary span {
+  overflow-wrap: anywhere;
+}
+
+.user-summary a {
+  color: var(--bookcloth-ink);
+}
+
 .account-summary {
   display: grid;
   min-width: 0;
@@ -408,6 +430,10 @@ body.audio-player-visible #workspace {
   margin: var(--space-3) 0 0;
   color: var(--ink-muted);
   font-size: var(--type-base);
+}
+
+.route-pending .button {
+  margin-top: var(--space-5);
 }
 
 .mobile-navigation {

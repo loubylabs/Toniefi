@@ -54,6 +54,30 @@ export function toolPresentation(tool) {
 }
 
 
+const SIZE_UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+// The server's rule (app/quota.py): base 1024, whole bytes, then one decimal
+// below 10 and none from 10 up, so 2048 is "2.0 KB" and 21474836480 is "20 GB".
+export function formatSize(bytes) {
+  let value = Number(bytes) || 0;
+  let unit = 0;
+  while (unit < SIZE_UNITS.length - 1 && Math.round(value) >= 1024) {
+    value /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${Math.round(value)} B`;
+  const digits = Math.round(value * 10) / 10 < 10 ? 1 : 0;
+  return `${value.toFixed(digits)} ${SIZE_UNITS[unit]}`;
+}
+
+
+function storageText(storage) {
+  if (!storage) return null;
+  const used = formatSize(storage.used_bytes);
+  return storage.quota_bytes ? `${used} of ${formatSize(storage.quota_bytes)} used` : `${used} used`;
+}
+
+
 export function settingsFacts(status = {}) {
   const limit = Number(status.tonie_limit_seconds || 0);
   const usable = Number(status.usable_limit_seconds || 0);
@@ -63,7 +87,8 @@ export function settingsFacts(status = {}) {
     limit: status.tonie_limit_human || exactDuration(limit),
     usable: exactDuration(usable),
     headroom: exactDuration(Math.max(0, limit - usable)),
-    libraryPath: status.library_dir || "Unavailable",
+    libraryPath: status.library_dir === null ? null : status.library_dir || "Unavailable",
+    storage: storageText(status.storage),
     tools: Object.entries(status.tools || {}).map(([name, available]) => ({
       name,
       available: Boolean(available),
@@ -342,7 +367,10 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
           element("div", {}, [element("dt", { text: "Creative Tonie limit" }), element("dd", { text: facts.limit })]),
           element("div", {}, [element("dt", { text: "Usable audio" }), element("dd", { text: facts.usable })]),
           element("div", {}, [element("dt", { text: "Safety headroom" }), element("dd", { text: facts.headroom })]),
-          element("div", { className: "settings-code-fact" }, [element("dt", { text: "Library path" }), element("dd", { text: facts.libraryPath })]),
+          ...(facts.storage ? [element("div", {}, [element("dt", { text: "Storage" }), element("dd", { text: facts.storage })])] : []),
+          ...(facts.libraryPath !== null
+            ? [element("div", { className: "settings-code-fact" }, [element("dt", { text: "Library path" }), element("dd", { text: facts.libraryPath })])]
+            : []),
         ]),
         element("div", { className: "tool-status" }, [
           element("h3", { text: "Required audio tools" }),

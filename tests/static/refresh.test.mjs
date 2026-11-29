@@ -303,3 +303,56 @@ test("the phone navigation shows the active job count too", () => {
     globalThis.document = originalDocument;
   }
 });
+
+test("the sidebar names the signed-in user and links Sign out only in multi-user mode", () => {
+  const originalDocument = globalThis.document;
+  const document = new TestDocument();
+  const made = {};
+  for (const [id, tag] of [["userSummary", "p"], ["userEmail", "span"], ["signOutLink", "a"]]) {
+    made[id] = document.createElement(tag);
+    made[id].id = id;
+    document.body.append(made[id]);
+  }
+  globalThis.document = document;
+  const shell = (status) => updateShell({ status, jobs: [], stale: [], errors: {} });
+  try {
+    shell({ user: null, logout_url: null });
+    assert.equal(made.userSummary.hidden, true);
+    assert.equal(made.userEmail.textContent, "");
+    assert.equal(made.signOutLink.hidden, true);
+    assert.equal(made.signOutLink.getAttribute("href"), null);
+
+    shell({ user: { email: "a@example.com" }, logout_url: "https://proxy.example.com/logout" });
+    assert.equal(made.userSummary.hidden, false);
+    assert.equal(made.userEmail.textContent, "a@example.com");
+    assert.equal(made.signOutLink.hidden, false);
+    assert.equal(made.signOutLink.getAttribute("href"), "https://proxy.example.com/logout");
+
+    shell({ user: { email: "a@example.com" }, logout_url: null });
+    assert.equal(made.userEmail.textContent, "a@example.com");
+    assert.equal(made.signOutLink.hidden, true);
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});
+
+test("polling stops for good once the session has ended", async () => {
+  const listeners = new Map();
+  const windowObject = {
+    setTimeout: () => 1,
+    clearTimeout() {},
+    addEventListener: (name, listener) => listeners.set(name, listener),
+  };
+  let calls = 0;
+  const coordinator = createRefreshCoordinator({
+    request: async () => { calls += 1; return []; },
+    documentObject: { hidden: false, addEventListener() {} },
+    windowObject,
+    notifyFailure() {},
+  });
+  await coordinator.request();
+  const before = calls;
+  listeners.get("toniefi:session-ended")();
+  await coordinator.request();
+  assert.equal(calls, before);
+});

@@ -67,6 +67,7 @@ export function createRefreshCoordinator({
   let inFlight = null;
   let requestedAgain = false;
   let failureNotice = "";
+  let ended = false;
   let snapshot = {
     status: null,
     jobs: [],
@@ -102,7 +103,7 @@ export function createRefreshCoordinator({
   function schedule() {
     windowObject.clearTimeout(timer);
     timer = null;
-    if (documentObject.hidden) return;
+    if (ended || documentObject.hidden) return;
     const delay = hasActiveJobs(snapshot.jobs) ? ACTIVE_REFRESH_MS : RESTING_REFRESH_MS;
     timer = windowObject.setTimeout(() => request(), delay);
   }
@@ -115,6 +116,7 @@ export function createRefreshCoordinator({
         publish(name, { status: "rejected", reason: error });
       }
     }));
+    if (ended) return snapshot;
     if (snapshot.stale.length === RESOURCES.length) {
       const message = "Current TonieFi state could not be refreshed. Existing information may be out of date.";
       if (failureNotice !== message) notifyFailure(message);
@@ -126,6 +128,7 @@ export function createRefreshCoordinator({
   }
 
   function request({ signal } = {}) {
+    if (ended) return routePromise(Promise.resolve(snapshot), signal);
     if (documentObject.hidden) {
       requestedAgain = true;
       return routePromise(Promise.resolve(snapshot), signal);
@@ -159,6 +162,12 @@ export function createRefreshCoordinator({
     timer = null;
     listeners.clear();
   }
+
+  // Once the session has ended every poll would fail, so polling stops for good.
+  windowObject.addEventListener?.("toniefi:session-ended", () => {
+    ended = true;
+    stop();
+  });
 
   documentObject.addEventListener("visibilitychange", () => {
     if (documentObject.hidden) {
@@ -208,6 +217,19 @@ export function updateShell(snapshot) {
     } else {
       buildInfo.removeAttribute("href");
     }
+  }
+
+  const user = snapshot.status?.user;
+  const logoutUrl = snapshot.status?.logout_url;
+  const userSummary = document.getElementById("userSummary");
+  if (userSummary) userSummary.hidden = !user;
+  const userEmail = document.getElementById("userEmail");
+  if (userEmail) userEmail.textContent = user?.email || "";
+  const signOut = document.getElementById("signOutLink");
+  if (signOut) {
+    signOut.hidden = !(user && logoutUrl);
+    if (user && logoutUrl) signOut.setAttribute("href", logoutUrl);
+    else signOut.removeAttribute("href");
   }
 
   const active = snapshot.jobs.filter((job) => job.status === "queued" || job.status === "running").length;

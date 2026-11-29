@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { showSessionEnded } from "../../app/static/shared.js";
 import {
   buildTonieChapterPayload,
   createTonieMutation,
@@ -16,6 +17,7 @@ import {
 import {
   createSettingsScreen,
   credentialView,
+  formatSize,
   settingsFacts,
   toolPresentation,
 } from "../../app/static/settings.js";
@@ -337,6 +339,7 @@ test("Settings facts derive usable headroom and tool status from server truth", 
     usable: "1h 29m 30s",
     headroom: "30s",
     libraryPath: "/library",
+    storage: null,
     tools: [
       { name: "ffmpeg", available: true },
       { name: "ffprobe", available: false },
@@ -352,6 +355,92 @@ test("Settings facts derive usable headroom and tool status from server truth", 
     label: "Missing",
     state: "missing",
   });
+});
+
+
+test("Settings facts hide the library path and show storage in multi-user mode", () => {
+  const facts = settingsFacts({
+    library_dir: null,
+    storage: { used_bytes: 3435973837, quota_bytes: 21474836480 },
+  });
+  assert.equal(facts.libraryPath, null);
+  assert.equal(facts.storage, "3.2 GB of 20 GB used");
+  assert.equal(
+    settingsFacts({ library_dir: null, storage: { used_bytes: 2048, quota_bytes: null } }).storage,
+    "2.0 KB used",
+  );
+  const home = settingsFacts({ library_dir: "/library", storage: null });
+  assert.equal(home.libraryPath, "/library");
+  assert.equal(home.storage, null);
+});
+
+
+test("the session-ended state replaces the workspace and Reload reloads", () => {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  let reloads = 0;
+  try {
+    const button = showSessionEnded(workspace, () => { reloads += 1; });
+    const text = textOf(workspace);
+    assert.match(text, /Your session ended\./);
+    assert.match(text, /Reload to sign in again\./);
+    assert.equal(textOf(button), "Reload");
+    button.listeners.get("click")();
+    assert.equal(reloads, 1);
+  } finally {
+    globalThis.document = originalDocument;
+  }
+});
+
+
+test("formatSize follows the server rule", () => {
+  assert.equal(formatSize(0), "0 B");
+  assert.equal(formatSize(5), "5 B");
+  assert.equal(formatSize(2048), "2.0 KB");
+  assert.equal(formatSize(10 * 1024), "10 KB");
+  assert.equal(formatSize(3435973837), "3.2 GB");
+  assert.equal(formatSize(21474836480), "20 GB");
+});
+
+
+test("Settings renders the storage row and no library path in multi-user mode", () => {
+  const originalDocument = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tagName) => new TinyElement(tagName),
+    getElementById: () => null,
+  };
+  const workspace = new TinyElement("main");
+  const status = {
+    build: "bd9d91b",
+    credentials: { configured: false, source: "none", username: "" },
+    library_dir: null,
+    storage: { used_bytes: 3435973837, quota_bytes: 21474836480 },
+    tonie_limit_seconds: 5400,
+    usable_limit_seconds: 5370,
+    tools: {},
+  };
+  const refresh = {
+    snapshot: { status },
+    subscribe: () => () => {},
+    request: async () => ({ status, stale: [], errors: {} }),
+  };
+  try {
+    createSettingsScreen({ request: async () => ({}), refresh })({
+      workspace,
+      signal: new AbortController().signal,
+    });
+    const system = descendants(workspace).find((node) => node.className === "settings-section system-settings");
+    assert.match(textOf(system), /Storage3\.2 GB of 20 GB used/);
+    assert.doesNotMatch(textOf(system), /Library path/);
+  } finally {
+    globalThis.document = originalDocument;
+  }
 });
 
 

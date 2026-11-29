@@ -8,7 +8,7 @@ import { createLibraryScreen } from "./library.js";
 import { createRefreshCoordinator, scopeRefresh, updateShell } from "./refresh.js";
 import { createRouter } from "./router.js";
 import { createSettingsScreen } from "./settings.js";
-import { createPersistentAudioPlayer, notify } from "./shared.js";
+import { createPersistentAudioPlayer, notify, showSessionEnded } from "./shared.js";
 import { createToniesScreen } from "./tonies.js";
 
 const routeDefinitions = [
@@ -102,6 +102,10 @@ router.register("library", scopedScreen(createLibraryScreen, { request: api, ref
 router.register("tonies", scopedScreen(createToniesScreen, { request: api, refresh }));
 router.register("activity", scopedScreen(createActivityScreen, { request: api, refresh }));
 router.register("settings", scopedScreen(createSettingsScreen, { request: api, refresh }));
+window.addEventListener("toniefi:session-ended", () => {
+  router.destroy();
+  showSessionEnded(document.getElementById("workspace"));
+});
 injectIcons();
 initializeMobileMore();
 refresh.subscribe(updateShell);

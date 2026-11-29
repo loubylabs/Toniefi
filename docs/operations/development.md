@@ -25,6 +25,9 @@ common cause of "that YouTube link does not work".
 
 Run only one TonieFi process against a SQLite database at a time.
 
+The current user lives in a context variable, so a job handler that starts its own threads must
+pass the context to them (for example with `contextvars.copy_context().run`). None do today.
+
 ## The test suite
 
 ```bash
@@ -83,6 +86,10 @@ app/
   jobs.py       SQLite-backed background worker and retry rules
   db.py         Job state and settings storage
   config.py     Environment-backed runtime configuration
+  tenant.py     The current user and every per-user path
+  auth.py       Multi-user identity middleware
+  quota.py      Per-user storage cap
+  vault.py      Password encryption at rest
   static/       Browser modules, no build step
 tests/          Python API and service tests plus Node browser behaviour tests
 docs/           This documentation
