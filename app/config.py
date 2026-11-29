@@ -101,16 +101,22 @@ def validate() -> None:
 
 
 def _is_origin(value: str) -> bool:
-    """True for exactly what a browser sends as Origin: scheme://host[:port]."""
+    """True for exactly what a browser sends as Origin, byte for byte.
+
+    That is scheme://host[:port], lower-case, with no default port and no path
+    (not even "/"), since the middleware compares the header as a plain string.
+    """
     parts = urlsplit(value)
     try:
-        parts.port
+        port = parts.port
     except ValueError:
         return False
     return (
         parts.scheme in ("http", "https")
         and bool(parts.hostname)
         and "@" not in parts.netloc
+        and value == value.lower()
+        and (parts.scheme, port) not in (("https", 443), ("http", 80))
         and not (parts.path or parts.query or parts.fragment)
         and value == f"{parts.scheme}://{parts.netloc}"
     )

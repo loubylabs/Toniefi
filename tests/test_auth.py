@@ -5,12 +5,14 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
 from pathlib import Path
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from starlette.responses import JSONResponse
 
 from app import auth, config, db, main, tenant
@@ -50,10 +52,12 @@ def hs256_signed_with_public_key(mu) -> str:
     return (head + b"." + body + b"." + signature).decode()
 
 
-def without_email(mu) -> str:
-    claims = mu.claims_for("ann@example.com")
-    del claims["email"]
-    return mu.sign(claims)
+def without_claim(name: str):
+    def token(mu) -> str:
+        claims = mu.claims_for("ann@example.com")
+        del claims[name]
+        return mu.sign(claims)
+    return token
 
 
 REJECTED_TOKENS = {
@@ -62,7 +66,11 @@ REJECTED_TOKENS = {
     "wrong iss": lambda mu: mu.sign(mu.claims_for("ann@example.com", iss="https://other.test")),
     "wrong aud": lambda mu: mu.sign(mu.claims_for("ann@example.com", aud="someone-else")),
     "expired": lambda mu: mu.sign(mu.claims_for("ann@example.com", exp=1_000_000)),
-    "no email": without_email,
+    "no email": without_claim("email"),
+    "no exp": without_claim("exp"),
+    "no kid": lambda mu: jwt.encode(mu.claims_for("ann@example.com"), mu.key, algorithm="RS256"),
+    "email not a string": lambda mu: mu.sign({**mu.claims_for("ann@example.com"),
+                                              "email": ["ann@example.com"]}),
     "empty email": lambda mu: mu.sign(mu.claims_for("  ")),
     "alg none": lambda mu: jwt.encode(mu.claims_for("ann@example.com"), None, algorithm="none",
                                       headers={"kid": KID}),
@@ -119,6 +127,50 @@ def test_an_audience_list_containing_ours_is_accepted(mu):
 def test_healthz_answers_without_a_token(mu):
     response = mu.client.get("/healthz")
     assert (response.status_code, response.json()) == (200, {"ok": True})
+    assert mu.client.head("/healthz").status_code == 200
+
+
+def test_options_needs_a_token(mu):
+    response = mu.client.options("/api/status")
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+
+
+def test_the_token_is_checked_before_any_other_middleware(mu):
+    """The slug boundary middleware would answer 400; it must not run unauthenticated."""
+    response = mu.client.get("/api/collections/.hidden")
+    assert (response.status_code, response.json()) == (401, SIGN_IN)
+    signed_in = mu.client.get("/api/collections/.hidden", headers=mu.as_user("ann@example.com"))
+    assert signed_in.status_code == 400
+
+
+def websocket_spy():
+    calls: list[str] = []
+
+    async def app(scope, receive, send):
+        calls.append(scope["type"])
+        await receive()
+        await send({"type": "websocket.accept"})
+        await send({"type": "websocket.send", "text": "hello"})
+        await send({"type": "websocket.close", "code": 1000})
+
+    return app, calls
+
+
+def test_a_websocket_is_refused_in_multi_user_mode(mu):
+    app, calls = websocket_spy()
+    client = TestClient(auth.IdentityMiddleware(app))
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect("/ws", headers=mu.as_user("ann@example.com")):
+            pass
+    assert refused.value.code == 1008
+    assert calls == []
+
+
+def test_a_websocket_passes_through_in_home_mode():
+    app, calls = websocket_spy()
+    with TestClient(auth.IdentityMiddleware(app)).websocket_connect("/ws") as socket:
+        assert socket.receive_text() == "hello"
+    assert calls == ["websocket"]
 
 
 def test_a_failed_key_fetch_is_401_and_the_next_request_fetches_again(mu, spy, monkeypatch):
@@ -149,6 +201,46 @@ def test_an_unknown_key_id_refetches_once_a_minute_at_most(mu, spy):
         assert (response.status_code, response.json()) == (401, SIGN_IN)
     assert len(mu.fetches) == 1
     assert calls == []
+
+
+def test_a_cached_key_verifies_while_a_slow_fetch_is_in_flight(mu, monkeypatch):
+    good = mu.sign(mu.claims_for("ann@example.com"))
+    assert auth.verify(good) == "ann@example.com"
+    started, release = threading.Event(), threading.Event()
+    slow_fetches: list[int] = []
+
+    def slow() -> dict:
+        slow_fetches.append(1)
+        started.set()
+        release.wait(5)
+        raise OSError("still unreachable")
+
+    monkeypatch.setattr(auth, "fetch_jwks", slow)
+    monkeypatch.setattr(auth, "REFETCH_SECONDS", 0.0)
+    unknown = mu.sign(mu.claims_for("ann@example.com"), kid="rotated-in")
+    outcome: list[str] = []
+
+    def fetch_for_unknown_kid():
+        try:
+            auth.verify(unknown)
+        except auth.Rejected:
+            outcome.append("rejected")
+
+    fetcher = threading.Thread(target=fetch_for_unknown_kid, daemon=True)
+    fetcher.start()
+    try:
+        assert started.wait(2)
+        verified = threading.Event()
+        threading.Thread(target=lambda: auth.verify(good) and verified.set(), daemon=True).start()
+        assert verified.wait(2), "a cached key waited on the fetch in flight"
+        with pytest.raises(auth.Rejected):
+            auth.verify(mu.sign(mu.claims_for("ann@example.com"), kid="another-new-one"))
+    finally:
+        release.set()
+        fetcher.join(5)
+    assert outcome == ["rejected"]
+    assert slow_fetches == [1]
+    assert auth.verify(good) == "ann@example.com", "a failed fetch dropped the cached key"
 
 
 def test_known_keys_are_cached(mu):
@@ -244,6 +336,10 @@ def test_validate_names_each_missing_required_variable(mu, monkeypatch, attribut
     ("SECRET_KEY", "not-a-fernet-key", "TONIEFI_SECRET_KEY"),
     ("PUBLIC_ORIGIN", "https://tonie.test/app", "TONIEFI_PUBLIC_ORIGIN"),
     ("PUBLIC_ORIGIN", "https://tonie.test/", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "HTTPS://tonie.test", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "https://Tonie.test", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "https://tonie.test:443", "TONIEFI_PUBLIC_ORIGIN"),
+    ("PUBLIC_ORIGIN", "http://tonie.test:80", "TONIEFI_PUBLIC_ORIGIN"),
     ("PUBLIC_ORIGIN", "tonie.test", "TONIEFI_PUBLIC_ORIGIN"),
 ])
 def test_validate_refuses_an_unsafe_multi_user_config(mu, monkeypatch, attribute, value, named):

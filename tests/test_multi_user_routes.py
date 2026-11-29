@@ -70,6 +70,8 @@ def test_bob_cannot_read_anns_collection(mu, ann_slug, suffix):
     ("POST", "/trim", {"trim_head": 5}),
     ("POST", "/reorder", {"names": ["two.mp3", "one.mp3"]}),
     ("POST", "/stars", {"names": ["one.mp3"], "starred": True}),
+    ("PATCH", "/tracks/one.mp3", {"title": "Bob was here"}),
+    ("DELETE", "/tracks/one.mp3", None),
 ])
 def test_bob_cannot_change_anns_collection(mu, ann_slug, method, suffix, body):
     before = ann_files(ann_slug)

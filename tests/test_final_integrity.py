@@ -607,6 +607,14 @@ def request_with_invalid_collection_slug(client, route, slug, encoded_slug):
     raise AssertionError(f"Unhandled API route {route}")
 
 
+@pytest.mark.parametrize("route", ["rename-collection", "reorder", "rename-track", "delete-track"])
+def test_a_manifest_change_to_a_missing_collection_is_404(isolated, route):
+    client = TestClient(main.app, raise_server_exceptions=False)
+    response = request_with_invalid_collection_slug(client, route, "never-prepared", "never-prepared")
+    assert (response.status_code, response.json()) == (404, {"detail": "No collection named never-prepared."})
+    assert not (config.LIBRARY_DIR / "never-prepared").exists()
+
+
 @pytest.mark.parametrize("route", INVALID_API_SLUG_ROUTES)
 @pytest.mark.parametrize("case_name,slug,encoded_slug", INVALID_API_SLUGS)
 def test_every_collection_slug_route_returns_one_safe_4xx_without_side_effects(

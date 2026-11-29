@@ -39,6 +39,8 @@ class Rejected(Exception):
 
 _keys: dict[str, jwt.PyJWK] = {}
 _last_fetch: float | None = None
+_fetching = False
+# Guards the three above. Never held across the network fetch.
 _keys_lock = threading.Lock()
 
 
@@ -49,10 +51,11 @@ def fetch_jwks() -> dict:
 
 
 def reset_keys() -> None:
-    global _last_fetch
+    global _last_fetch, _fetching
     with _keys_lock:
         _keys.clear()
         _last_fetch = None
+        _fetching = False
 
 
 def _usable_keys(jwks: dict) -> dict[str, jwt.PyJWK]:
@@ -76,27 +79,39 @@ def _key_for(kid: str) -> jwt.PyJWK:
     """A cached key by id; an unknown id refetches the set, at most once a minute.
 
     The throttle only applies once a fetch has produced keys, so a proxy that
-    was unreachable at first sign-in is retried on the next request.
+    was unreachable at first sign-in is retried on the next request. One fetch
+    runs at a time and the lock is not held across it: a cached key never waits
+    on the network, and a caller needing a fetch while one is in flight is
+    rejected rather than queued. A fetch that fails or yields no usable key
+    keeps the keys already cached.
     """
-    global _last_fetch
+    global _last_fetch, _fetching
     with _keys_lock:
         key = _keys.get(kid)
         if key is not None:
             return key
         now = time.monotonic()
+        if _fetching:
+            raise Rejected
         if _keys and _last_fetch is not None and now - _last_fetch < REFETCH_SECONDS:
             raise Rejected
+        _fetching = True
         _last_fetch = now
-        try:
-            fetched = _usable_keys(fetch_jwks())
-        except Exception as exc:
-            raise Rejected from exc
-        _keys.clear()
-        _keys.update(fetched)
-        key = _keys.get(kid)
-        if key is None:
-            raise Rejected
-        return key
+    fetched: dict[str, jwt.PyJWK] = {}
+    try:
+        fetched = _usable_keys(fetch_jwks())
+    except Exception:
+        pass  # leaves `fetched` empty: the cached keys stay, this caller is Rejected
+    finally:
+        with _keys_lock:
+            _fetching = False
+            if fetched:
+                _keys.clear()
+                _keys.update(fetched)
+            key = _keys.get(kid)
+    if key is None:
+        raise Rejected
+    return key
 
 
 def verify(token: str) -> str:
@@ -133,8 +148,14 @@ class IdentityMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not tenant.multi_user():
+        if scope["type"] == "lifespan" or not tenant.multi_user():
             await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            # The app has no WebSocket routes; refuse rather than leave one unguarded.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
             return
         method = scope["method"]
         if method in ("GET", "HEAD") and scope["path"] == "/healthz":

@@ -29,7 +29,6 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Toniefi", version=version.BUILD, lifespan=lifespan)
-app.add_middleware(auth.IdentityMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
@@ -93,6 +92,16 @@ async def enforce_collection_path_boundary(request: Request, call_next):
     except library.InvalidPublicCollectionSlug:
         return invalid_collection_slug_response()
     return await call_next(request)
+
+
+# Added after every other middleware, so it is the outermost: no app code runs
+# for a request until its token is verified. Keep any new middleware above.
+app.add_middleware(auth.IdentityMiddleware)
+
+
+@app.exception_handler(library.CollectionNotFound)
+async def collection_not_found_handler(_: Request, exc: library.CollectionNotFound) -> JSONResponse:
+    return JSONResponse(status_code=404, content={"detail": str(exc)})
 
 
 def fail(status: int, message: str) -> HTTPException:
@@ -601,8 +610,6 @@ def remove_collection_ads(slug: str) -> dict[str, Any]:
 def rename_collection(slug: str, body: TitlePatch) -> dict[str, Any]:
     try:
         return library.set_title(slug, body.title)
-    except FileNotFoundError as exc:
-        raise fail(404, str(exc)) from exc
     except ValueError as exc:
         raise fail(400, str(exc)) from exc
 
@@ -611,8 +618,6 @@ def rename_collection(slug: str, body: TitlePatch) -> dict[str, Any]:
 def reorder_tracks(slug: str, body: ReorderRequest) -> dict[str, Any]:
     try:
         return library.reorder(slug, body.names)
-    except FileNotFoundError as exc:
-        raise fail(404, str(exc)) from exc
     except ValueError as exc:
         raise fail(400, str(exc)) from exc
 
@@ -895,7 +900,7 @@ def dismiss_desk_rows(body: DeskDismissals) -> dict[str, float]:
 
 # ------------------------------------------------------------------- pages
 
-@app.get("/healthz")
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz() -> JSONResponse:
     return JSONResponse({"ok": True})
 

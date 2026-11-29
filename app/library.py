@@ -75,6 +75,13 @@ class InvalidPublicCollectionSlug(Exception):
         super().__init__(INVALID_PUBLIC_COLLECTION_SLUG_DETAIL)
 
 
+class CollectionNotFound(LookupError):
+    """A manifest change named a collection this library does not hold."""
+
+    def __init__(self, slug: str) -> None:
+        super().__init__(f"No collection named {slug}.")
+
+
 @contextmanager
 def collection_lease():
     """Hold the canonical manifest lock across a multi-system operation."""
@@ -842,7 +849,7 @@ def _mutate(slug: str, fn) -> dict[str, Any]:
     with _library_lock():
         path = _public_collection_path(slug)
         if not path.is_dir():
-            raise FileNotFoundError(f"No collection named {slug}.")
+            raise CollectionNotFound(slug)
         manifest = _read_manifest(path)
         fn(manifest)
         _write_manifest(path, manifest)

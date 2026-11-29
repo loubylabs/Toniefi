@@ -136,10 +136,12 @@ route, and it must also cover the mounted `/static` app):
 JWKS keys are cached in memory. An unknown key id triggers one refetch, no more often than once a
 minute. A JWKS fetch failure with no cached key is a `401`, not a `500`.
 
+A WebSocket connection is refused in multi-user mode; the app has none.
+
 **Cross-site requests.** The proxy's sign-in cookie can ride along on a request another site
 triggers, and the upload route accepts a form post. In multi-user mode the same middleware rejects
-any non-`GET`/`HEAD` request whose `Origin` header is present and is not exactly
-`TONIEFI_PUBLIC_ORIGIN`. The `Host` header is not consulted, because a proxy may rewrite it.
+any request whose method is not `GET`, `HEAD`, or `OPTIONS` and whose `Origin` header is present
+and is not exactly `TONIEFI_PUBLIC_ORIGIN`. The `Host` header is not consulted, because a proxy may rewrite it.
 Response: `403 {"detail": "Cross-site request refused."}`.
 
 New dependency: `PyJWT[crypto]`, pinned. It brings `cryptography`, which the password encryption
