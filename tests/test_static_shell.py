@@ -160,8 +160,9 @@ def test_only_the_current_screens_serve_the_shell_document():
         and not route.path.startswith("/api/")
     }
 
-    # /healthz is the one path outside the API surface that is not a screen.
+    # /healthz and /theme are the paths outside the API surface that are not screens.
     assert served == {
+        "/theme/{path:path}",
         "/",
         "/desk",
         "/library",
