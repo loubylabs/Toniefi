@@ -24,7 +24,6 @@ def isolated_db(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
     db.init()
     yield
     conn = getattr(db._local, "conn", None)

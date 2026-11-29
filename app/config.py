@@ -11,21 +11,18 @@ LIBRARY_DIR = Path(os.getenv("LIBRARY_DIR", "/library"))
 # Scratch space for downloads and transcodes. Keep it on fast storage.
 WORK_DIR = Path(os.getenv("WORK_DIR", "/work"))
 
-# SQLite job/settings store.
+# SQLite job/settings store (portal.db) and retained upload input.
 DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
-DB_PATH = DATA_DIR / "portal.db"
 
 # Retained upload input has a different lifecycle from disposable transcode
-# scratch, so it stays under the durable data directory.
-_UPLOAD_STAGE_ENV = os.getenv("UPLOAD_STAGE_DIR")
-UPLOAD_STAGE_DIR = Path(_UPLOAD_STAGE_ENV or DATA_DIR / "upload-staging")
-_INITIAL_UPLOAD_STAGE_DIR = UPLOAD_STAGE_DIR
+# scratch, so by default it stays under the durable data directory
+# (tenant.upload_stage_dir()). Set this to put it somewhere else.
+UPLOAD_STAGE_DIR: Path | None = (
+    Path(os.environ["UPLOAD_STAGE_DIR"]) if os.getenv("UPLOAD_STAGE_DIR") else None
+)
 
-
-def upload_stage_dir() -> Path:
-    if _UPLOAD_STAGE_ENV or UPLOAD_STAGE_DIR != _INITIAL_UPLOAD_STAGE_DIR:
-        return UPLOAD_STAGE_DIR
-    return DATA_DIR / "upload-staging"
+# Multi-user mode is on when this is set (see app/tenant.py).
+AUTH_JWKS_URL = os.getenv("TONIEFI_AUTH_JWKS_URL", "")
 
 # A Creative Tonie holds 90 minutes. Leave a little headroom so a rounding
 # error in a source file's duration never gets a push rejected.
@@ -55,8 +52,3 @@ YTDLP_PLAYER_CLIENTS = os.getenv("YTDLP_PLAYER_CLIENTS", "default,android")
 
 def usable_limit() -> int:
     return max(60, TONIE_LIMIT_SECONDS - TONIE_HEADROOM_SECONDS)
-
-
-def ensure_dirs() -> None:
-    for d in (LIBRARY_DIR, WORK_DIR, DATA_DIR, upload_stage_dir()):
-        d.mkdir(parents=True, exist_ok=True)

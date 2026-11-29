@@ -15,7 +15,6 @@ def isolated_activity(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "toniefi.db")
     db.init()
     yield
     connection = getattr(db._local, "conn", None)

@@ -26,7 +26,8 @@ def _isolated_database(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "toniefi.db")
+    monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", None)
+    monkeypatch.setattr(config, "AUTH_JWKS_URL", "")
     yield
     _drop_cached_connection()
 

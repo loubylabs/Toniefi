@@ -18,7 +18,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
-from app import archive, config, db, library, main
+from app import archive, config, db, library, main, tenant
 
 
 @pytest.fixture
@@ -31,10 +31,9 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(config, "UPLOAD_STAGE_DIR", tmp_path / "data" / "upload-staging", raising=False)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "data" / "portal.db")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
     monkeypatch.setattr(config, "TONIE_HEADROOM_SECONDS", 30)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     yield tmp_path
     connection = getattr(db._local, "conn", None)

@@ -9,7 +9,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
-from . import config
+from . import tenant
 
 _lock = threading.Lock()
 _local = threading.local()
@@ -64,8 +64,8 @@ JOB_PROGRESS_PERCENT_MIGRATION = "2026-08-29-job-progress-percent"
 def connect() -> sqlite3.Connection:
     conn = getattr(_local, "conn", None)
     if conn is None:
-        config.ensure_dirs()
-        conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False)
+        tenant.ensure_dirs()
+        conn = sqlite3.connect(tenant.db_path(), timeout=30, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         _local.conn = conn

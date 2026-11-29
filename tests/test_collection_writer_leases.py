@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import audio, config, db, ingest, library, push
+from app import audio, config, db, ingest, library, push, tenant
 
 
 class ObservableRLock:
@@ -51,9 +51,8 @@ def isolated_writer(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     slug = library.create("Confirmed Story")
     path = config.LIBRARY_DIR / slug

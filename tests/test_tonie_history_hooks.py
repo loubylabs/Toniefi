@@ -9,7 +9,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db, library, main, push, tonies
+from app import config, db, library, main, push, tenant, tonies
 
 
 class StubCloud:
@@ -46,7 +46,7 @@ class StubCloud:
 
 @pytest.fixture(autouse=True)
 def _database():
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
 
 

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from app import config, db, jobs
+from app import config, db, jobs, tenant
 
 
 @pytest.fixture
@@ -28,8 +28,7 @@ def work_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     yield config.WORK_DIR
     connection = getattr(db._local, "conn", None)
     if connection is not None:

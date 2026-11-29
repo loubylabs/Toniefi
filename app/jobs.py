@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 from uuid import uuid4
 
-from . import audio, config, db, forge, ingest, library, prepare, push
+from . import audio, config, db, forge, ingest, library, prepare, push, tenant
 
 _threads: list[threading.Thread] = []
 _stop = threading.Event()
@@ -26,7 +26,7 @@ _now = time.time
 
 def _owned_upload_stage(stage: Path) -> bool:
     return (
-        stage.parent == config.upload_stage_dir().resolve()
+        stage.parent == tenant.upload_stage_dir().resolve()
         and stage.name.startswith("upload-")
         and not stage.is_symlink()
         and (stage / UPLOAD_STAGE_MARKER).is_file()
@@ -73,8 +73,8 @@ def _sweep_upload_stage(stage: Path) -> None:
 
 def sweep_upload_staging() -> None:
     """Remove expired TonieFi upload stages and leave all other work intact."""
-    config.ensure_dirs()
-    for stage in config.upload_stage_dir().iterdir():
+    tenant.ensure_dirs()
+    for stage in tenant.upload_stage_dir().iterdir():
         if stage.name.startswith("upload-"):
             _sweep_upload_stage(stage)
 
@@ -93,8 +93,8 @@ def sweep_work_scratch() -> None:
     the sweep, because the usual reason is a permission the next scratch
     directory does not share.
     """
-    config.ensure_dirs()
-    for stage in config.WORK_DIR.iterdir():
+    tenant.ensure_dirs()
+    for stage in tenant.work_dir().iterdir():
         if not stage.name.startswith("tmp") or stage.is_symlink() or not stage.is_dir():
             continue
         try:
@@ -104,9 +104,9 @@ def sweep_work_scratch() -> None:
 
 
 def create_upload_stage() -> tuple[str, Path]:
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     stage_name = f"upload-{uuid4().hex}"
-    stage = config.upload_stage_dir() / stage_name
+    stage = tenant.upload_stage_dir() / stage_name
     with _upload_stage_lock:
         _upload_stage_leases.add(stage.resolve())
         try:
@@ -305,8 +305,8 @@ def _handle(job: dict) -> dict:
     if kind == "upload_prepare":
         current = dict(payload)
         options = {**prepare.DEFAULT_OPTIONS, **current.get("options", {})}
-        stage = (config.upload_stage_dir() / current["stage"]).resolve()
-        stage_root = config.upload_stage_dir().resolve()
+        stage = (tenant.upload_stage_dir() / current["stage"]).resolve()
+        stage_root = tenant.upload_stage_dir().resolve()
         files = current.get("files", [])
         collection_stage_id = current.get("collection_stage_id")
         if not collection_stage_id:
@@ -441,7 +441,7 @@ def start() -> None:
             continue
         stage_name = job.get("payload", {}).get("stage")
         if isinstance(stage_name, str):
-            mark_upload_stage(config.upload_stage_dir() / stage_name)
+            mark_upload_stage(tenant.upload_stage_dir() / stage_name)
     library.sweep_collection_stages(db.referenced_collection_stage_ids())
     sweep_upload_staging()
     sweep_work_scratch()

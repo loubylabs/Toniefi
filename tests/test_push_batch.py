@@ -10,7 +10,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from app import config, db, jobs, library, main, push
+from app import config, db, jobs, library, main, push, tenant
 
 
 class ObservableRLock:
@@ -51,9 +51,8 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
     monkeypatch.setattr(config, "TONIE_LIMIT_SECONDS", 5400)
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     slug = library.create("Night Stories")
     path = config.LIBRARY_DIR / slug
@@ -371,7 +370,7 @@ def test_the_multipart_upload_form_refuses_an_unknown_field(isolated):
     assert response.status_code == 422
     assert [error["loc"] for error in response.json()["detail"]] == [["body", "group_index"]]
     assert db.jobs_for_refresh() == []
-    assert list(config.upload_stage_dir().iterdir()) == []
+    assert list(tenant.upload_stage_dir().iterdir()) == []
 
 
 def test_old_single_push_endpoint_is_retired(isolated):

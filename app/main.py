@@ -15,14 +15,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
-from . import archive, audio, config, db, ingest, jobs, library, music, podcast, push, tonie_history, tonies, version
+from . import archive, audio, config, db, ingest, jobs, library, music, podcast, push, tenant, tonie_history, tonies, version
 
 STATIC_DIR = Path(__file__).parent / "static"
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     jobs.start()
     yield
     jobs.stop()
@@ -290,7 +290,7 @@ def status() -> dict[str, Any]:
     return {
         "build": version.BUILD,
         "build_url": version.BUILD_URL,
-        "library_dir": str(config.LIBRARY_DIR),
+        "library_dir": str(tenant.library_dir()),
         "tonie_limit_seconds": config.TONIE_LIMIT_SECONDS,
         "usable_limit_seconds": config.usable_limit(),
         "tonie_limit_human": audio.human_duration(config.TONIE_LIMIT_SECONDS),
@@ -298,7 +298,7 @@ def status() -> dict[str, Any]:
         "upload_max_human": jobs.upload_limit_label(jobs.UPLOAD_MAX_BYTES),
         "upload_max_files": jobs.UPLOAD_MAX_FILES,
         "upload_stage_retention_seconds": jobs.UPLOAD_STAGE_RETENTION_SECONDS,
-        "upload_stage_dir": str(config.upload_stage_dir()),
+        "upload_stage_dir": str(tenant.upload_stage_dir()),
         "tools": audio.have_tools(),
         "credentials": push.credential_status(),
     }

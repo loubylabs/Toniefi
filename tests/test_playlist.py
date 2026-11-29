@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app import audio, config, db, ingest, main, prepare
+from app import audio, config, db, ingest, main, prepare, tenant
 
 
 @pytest.fixture
@@ -88,8 +88,7 @@ def isolated_library(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(config, "DB_PATH", tmp_path / "portal.db")
-    config.ensure_dirs()
+    tenant.ensure_dirs()
     db.init()
     monkeypatch.setattr(audio, "duration_seconds", lambda path: 10)
     yield

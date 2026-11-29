@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 import httpx
 
-from . import audio, config, forge, library
+from . import audio, config, forge, library, tenant
 
 Progress = Callable[..., None]
 """A progress reporter: progress(message) or progress(message, percent).
@@ -303,8 +303,8 @@ def import_url(
     if not shutil.which("yt-dlp"):
         raise RuntimeError(YT_DLP_MISSING)
 
-    config.ensure_dirs()
-    with tempfile.TemporaryDirectory(dir=config.WORK_DIR) as tmpdir:
+    tenant.ensure_dirs()
+    with tempfile.TemporaryDirectory(dir=tenant.work_dir()) as tmpdir:
         tmp = Path(tmpdir)
         chapters_dir = tmp / "chapters"
         progress("Fetching audio")
