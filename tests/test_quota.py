@@ -1,0 +1,307 @@
+"""Each user's storage cap gates starting work that adds audio, and nothing else."""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, db, jobs, library, main, quota, tenant
+from tests.multi_user import multi_user_app
+
+ANN = "ann@example.com"
+BOB = "bob@example.com"
+CAP = 2048
+FULL = "Your library is full (2.0 KB of 2.0 KB). Delete a story to make room."
+TRACKS = ("one.mp3", "two.mp3")
+
+
+@pytest.fixture
+def mu(monkeypatch):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", CAP)
+    return multi_user_app(monkeypatch)
+
+
+def make_library(email: str) -> str:
+    """A finished two-chapter story and one failed import and one failed send for the user."""
+    user = tenant.user_for(email)
+    jobs.ensure_user(user)
+    with tenant.use(user):
+        slug = library.create("A story")
+        path = tenant.library_dir() / slug
+        for name in TRACKS:
+            (path / name).write_bytes(name.encode())
+        manifest_path = path / library.MANIFEST
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["stage"] = "forged"
+        manifest["tracks"] = [
+            {"name": name, "title": name, "seconds": 60, "size": len(name), "mtime": 1}
+            for name in TRACKS
+        ]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        for kind in ("prepare_url", "push"):
+            job_id = db.create_job(kind, f"Failed {kind}", {})
+            db.update_job(job_id, status="failed", error="it broke")
+    return slug
+
+
+def failed_job(email: str, kind: str) -> int:
+    with tenant.use(tenant.user_for(email)):
+        row = db.connect().execute(
+            "SELECT id FROM jobs WHERE kind=? AND status='failed'", (kind,)
+        ).fetchone()
+    return row["id"]
+
+
+def fill_to_cap(email: str) -> None:
+    """Pad the user's library so its usage is exactly the cap."""
+    with tenant.use(tenant.user_for(email)):
+        tenant.ensure_dirs()
+        room = CAP - quota.used()
+        assert room >= 0
+        (tenant.library_dir() / "padding.bin").write_bytes(b"x" * room)
+        assert quota.used() == CAP
+
+
+GATED = {
+    "prepare": lambda slug, job: ("POST", "/api/prepare",
+                                  {"json": {"sources": [{"url": "https://example.com/story"}]}}),
+    "librivox": lambda slug, job: ("POST", "/api/librivox/import", {"json": {"book_id": "123"}}),
+    "upload": lambda slug, job: ("POST", "/api/uploads/prepare",
+                                 {"files": [("files", ("story.mp3", b"tiny", "audio/mpeg"))]}),
+    "forge": lambda slug, job: ("POST", "/api/forge", {"json": {"slug": slug}}),
+    "trim": lambda slug, job: ("POST", f"/api/collections/{slug}/trim", {"json": {"trim_head": 1}}),
+    "remove-ads": lambda slug, job: ("POST", f"/api/collections/{slug}/remove-ads", {}),
+    "retry an import": lambda slug, job: ("POST", f"/api/jobs/{job}/retry", {}),
+}
+
+
+def call(mu, email: str, case: str, slug: str):
+    method, path, kwargs = GATED[case](slug, failed_job(email, "prepare_url"))
+    return mu.client.request(method, path, headers=mu.as_user(email), **kwargs)
+
+
+@pytest.mark.parametrize("case", GATED)
+def test_under_the_cap_a_gated_route_is_not_refused(mu, case):
+    slug = make_library(ANN)
+    response = call(mu, ANN, case, slug)
+    assert response.status_code != 413, response.json()
+
+
+@pytest.mark.parametrize("case", GATED)
+def test_at_the_cap_a_gated_route_is_413(mu, case):
+    slug = make_library(ANN)
+    fill_to_cap(ANN)
+    response = call(mu, ANN, case, slug)
+    assert (response.status_code, response.json()) == (413, {"detail": FULL})
+
+
+def push_body(email: str, slug: str) -> dict:
+    with tenant.use(tenant.user_for(email)):
+        fingerprint = library.get(slug)["manifest_fingerprint"]
+    return {
+        "operation_key": "send-at-the-cap",
+        "assignments": [{
+            "household_id": "house-1",
+            "tonie_id": "tonie-1",
+            "replace": False,
+            "remote_chapters": [],
+            "sources": [{"slug": slug, "manifest_fingerprint": fingerprint, "files": list(TRACKS)}],
+        }],
+    }
+
+
+UNGATED = {
+    "list": lambda slug: ("GET", "/api/collections", {}),
+    "audio": lambda slug: ("GET", f"/api/collections/{slug}/tracks/one.mp3/audio", {}),
+    "download": lambda slug: ("GET", f"/api/collections/{slug}/download", {}),
+    "rename": lambda slug: ("PATCH", f"/api/collections/{slug}", {"json": {"title": "Renamed"}}),
+    "star": lambda slug: ("POST", f"/api/collections/{slug}/stars",
+                          {"json": {"names": ["one.mp3"], "starred": True}}),
+    "delete": lambda slug: ("DELETE", f"/api/collections/{slug}", {}),
+    "send": lambda slug: ("POST", "/api/push/batch", {"json": push_body(ANN, slug)}),
+}
+
+
+@pytest.mark.parametrize("case", UNGATED)
+def test_at_the_cap_sending_playing_and_tidying_still_work(mu, case):
+    slug = make_library(ANN)
+    fill_to_cap(ANN)
+    method, path, kwargs = UNGATED[case](slug)
+    response = mu.client.request(method, path, headers=mu.as_user(ANN), **kwargs)
+    assert response.status_code == 200
+
+
+def test_at_the_cap_a_failed_send_can_still_be_retried_but_an_import_cannot(mu):
+    make_library(ANN)
+    fill_to_cap(ANN)
+    headers = mu.as_user(ANN)
+    send = mu.client.post(f"/api/jobs/{failed_job(ANN, 'push')}/retry", headers=headers)
+    assert send.status_code != 413
+    imported = mu.client.post(f"/api/jobs/{failed_job(ANN, 'prepare_url')}/retry", headers=headers)
+    assert (imported.status_code, imported.json()) == (413, {"detail": FULL})
+
+
+def test_anns_full_library_does_not_limit_bob(mu):
+    make_library(ANN)
+    fill_to_cap(ANN)
+    slug = make_library(BOB)
+    assert call(mu, ANN, "librivox", slug).status_code == 413
+    assert call(mu, BOB, "librivox", slug).status_code == 200
+
+
+def test_a_cap_of_zero_is_no_cap(mu, monkeypatch):
+    slug = make_library(ANN)
+    fill_to_cap(ANN)
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", 0)
+    assert quota.limit() is None
+    storage = mu.client.get("/api/status", headers=mu.as_user(ANN)).json()["storage"]
+    assert storage == {"used_bytes": CAP, "quota_bytes": None}
+    assert call(mu, ANN, "librivox", slug).status_code == 200
+    assert call(mu, ANN, "upload", slug).status_code == 200
+
+
+def test_home_mode_has_no_cap_and_no_storage(monkeypatch):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", 1)
+    tenant.ensure_dirs()
+    db.init()
+    (tenant.library_dir() / "padding.bin").write_bytes(b"x" * 10)
+    assert quota.limit() is None
+    home = TestClient(main.app)
+    assert home.post("/api/librivox/import", json={"book_id": "123"}).status_code == 200
+    status = home.get("/api/status").json()
+    assert (status["user"], status["logout_url"], status["storage"]) == (None, None, None)
+    assert status["library_dir"] == str(config.LIBRARY_DIR)
+    assert status["upload_stage_dir"] == str(config.DATA_DIR / "upload-staging")
+
+
+def test_status_in_multi_user_mode_shows_the_user_and_hides_server_paths(mu, monkeypatch):
+    monkeypatch.setattr(config, "LOGOUT_URL", "https://idp.test/logout")
+    make_library(ANN)
+    with tenant.use(tenant.user_for(ANN)):
+        used = quota.used()
+    status = mu.client.get("/api/status", headers=mu.as_user(ANN)).json()
+    assert status["user"] == {"email": ANN}
+    assert status["logout_url"] == "https://idp.test/logout"
+    assert status["storage"] == {"used_bytes": used, "quota_bytes": CAP}
+    assert used > 0
+    assert status["library_dir"] is None
+    assert status["upload_stage_dir"] is None
+
+
+def test_with_no_logout_url_status_shows_null(mu):
+    assert mu.client.get("/api/status", headers=mu.as_user(ANN)).json()["logout_url"] is None
+
+
+# ------------------------------------------------- the upload gate, before the body
+
+def raw_upload(mu, headers: dict) -> tuple[httpx.Response, list[str]]:
+    """Post an upload whose body records being read and then fails if it is."""
+    reads: list[str] = []
+
+    async def body():
+        reads.append("read")
+        raise AssertionError("the upload body was read")
+        yield b""  # pragma: no cover - makes this an async generator
+
+    async def send() -> httpx.Response:
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://tonie.test") as client:
+            return await client.post(
+                "/api/uploads/prepare",
+                content=body(),
+                headers={**mu.as_user(ANN), "Content-Type": "multipart/form-data; boundary=x",
+                         **headers},
+            )
+
+    return asyncio.run(send()), reads
+
+
+def test_an_upload_with_no_size_is_411_unread(mu):
+    make_library(ANN)
+    response, reads = raw_upload(mu, {})
+    assert (response.status_code, response.json()) == (411, {"detail": "Upload size is required."})
+    assert reads == []
+
+
+def test_an_upload_past_the_cap_is_413_unread(mu):
+    make_library(ANN)
+    with tenant.use(tenant.user_for(ANN)):
+        used = quota.used()
+    response, reads = raw_upload(mu, {"Content-Length": str(CAP - used + 1)})
+    assert response.status_code == 413
+    assert response.json() == {"detail": quota.full_detail(used, CAP)}
+    assert reads == []
+
+
+def test_an_upload_that_fits_reaches_the_route_and_is_read(mu):
+    """The control for the two above: the same request just under the cap is read."""
+    make_library(ANN)
+    with tenant.use(tenant.user_for(ANN)):
+        used = quota.used()
+    response, reads = raw_upload(mu, {"Content-Length": str(CAP - used)})
+    assert response.status_code != 413
+    assert reads == ["read"]
+
+
+# ------------------------------------------------------------- configuration
+
+def test_the_cap_defaults_to_20_gib():
+    assert config._whole_number(str(20 * 1024**3)) == 21474836480
+    assert config._whole_number("abc") == "abc"
+
+
+@pytest.mark.parametrize("value", ["abc", "1.5", -1])
+def test_validate_refuses_a_cap_that_is_not_a_whole_number(mu, monkeypatch, value):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", value)
+    with pytest.raises(config.ConfigError, match="TONIEFI_USER_QUOTA_BYTES"):
+        config.validate()
+
+
+def test_validate_accepts_a_cap_of_zero(mu, monkeypatch):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", 0)
+    config.validate()
+
+
+def test_home_mode_ignores_the_cap_setting(monkeypatch):
+    monkeypatch.setattr(config, "USER_QUOTA_BYTES", "abc")
+    config.validate()
+
+
+# ------------------------------------------------------------------- sizes
+
+@pytest.mark.parametrize("size, shown", [
+    (0, "0.0 B"),
+    (2048, "2.0 KB"),
+    (int(3.2 * 1024**3), "3.2 GB"),
+    (21474836480, "20 GB"),
+    (10 * 1024**2, "10 MB"),
+    (1023 * 1024 + 1000, "1.0 MB"),
+    (5 * 1024**4, "5.0 TB"),
+])
+def test_sizes_render_with_one_decimal_below_ten(size, shown):
+    assert quota.human_size(size) == shown
+
+
+def test_full_detail_is_the_exact_message():
+    assert quota.full_detail(2048, 21474836480) == (
+        "Your library is full (2.0 KB of 20 GB). Delete a story to make room."
+    )
+
+
+def test_usage_counts_library_and_staging_without_following_symlinks(mu, tmp_path):
+    user = tenant.user_for(ANN)
+    with tenant.use(user):
+        assert quota.used() == 0, "missing folders count as nothing"
+        tenant.ensure_dirs()
+        (tenant.library_dir() / "story").mkdir()
+        (tenant.library_dir() / "story" / "a.mp3").write_bytes(b"x" * 100)
+        (tenant.upload_stage_dir() / "b.mp3").write_bytes(b"x" * 50)
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "big.bin").write_bytes(b"x" * 10_000)
+        (tenant.library_dir() / "linked-dir").symlink_to(outside, target_is_directory=True)
+        (tenant.library_dir() / "linked-file").symlink_to(outside / "big.bin")
+        assert quota.used() == 150

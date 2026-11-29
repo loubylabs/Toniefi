@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import tenant
+from . import tenant, vault
 
 _lock = threading.Lock()
 _local = threading.local()
@@ -252,14 +252,23 @@ def _migrate_empty_playlist_picks(conn: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------- settings
 
 def get_credentials() -> tuple[str, str]:
-    """Read the saved username and password from one locked snapshot."""
+    """Read the saved username and password from one locked snapshot.
+
+    A sealed password that cannot be opened reads as no saved pair at all.
+    """
     with _lock:
         rows = connect().execute(
             "SELECT key,value FROM settings WHERE key IN (?,?)",
             ("tonies_username", "tonies_password"),
         ).fetchall()
     values = {row["key"]: row["value"] for row in rows}
-    return values.get("tonies_username", ""), values.get("tonies_password", "")
+    username = values.get("tonies_username", "")
+    if "tonies_password" not in values:
+        return username, ""
+    password = vault.unseal(values["tonies_password"])
+    if password is None:
+        return "", ""
+    return username, password
 
 
 def replace_credentials(username: str, password: str) -> None:
@@ -270,7 +279,7 @@ def replace_credentials(username: str, password: str) -> None:
             conn.execute("BEGIN IMMEDIATE")
             for key, value in (
                 ("tonies_username", username),
-                ("tonies_password", password),
+                ("tonies_password", vault.seal(password)),
             ):
                 conn.execute(
                     "INSERT INTO settings(key,value) VALUES(?,?) "

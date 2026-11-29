@@ -110,8 +110,8 @@ def test_the_real_app_refuses_a_request_with_no_token(mu):
 def test_a_valid_token_reaches_the_app_as_that_user(mu):
     response = mu.client.get("/api/status", headers=mu.as_user("Ann@Example.com "))
     assert response.status_code == 200
-    ann = tenant.user_for("ann@example.com")
-    assert response.json()["library_dir"] == str(config.LIBRARY_DIR / ann.id)
+    assert response.json()["user"] == {"email": "ann@example.com"}
+    assert (config.LIBRARY_DIR / tenant.user_for("ann@example.com").id).is_dir()
 
 
 def test_the_header_name_matches_in_any_case(mu, monkeypatch):

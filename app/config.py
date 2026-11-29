@@ -37,6 +37,19 @@ PUBLIC_ORIGIN = os.getenv("TONIEFI_PUBLIC_ORIGIN", "")
 SECRET_KEY = os.getenv("TONIEFI_SECRET_KEY", "")
 LOGOUT_URL = os.getenv("TONIEFI_LOGOUT_URL", "")
 
+
+def _whole_number(text: str) -> int | str:
+    """The value as an int, or the text unchanged so validate() can name it."""
+    try:
+        return int(text)
+    except ValueError:
+        return text
+
+
+# Each user's storage cap in multi-user mode, in bytes; 0 means no cap.
+# Ignored in home mode. A value that is not a whole number stops startup.
+USER_QUOTA_BYTES: int | str = _whole_number(os.getenv("TONIEFI_USER_QUOTA_BYTES", str(20 * 1024**3)))
+
 # A Creative Tonie holds 90 minutes. Leave a little headroom so a rounding
 # error in a source file's duration never gets a push rejected.
 TONIE_LIMIT_SECONDS = int(os.getenv("TONIE_LIMIT_SECONDS", str(90 * 60)))
@@ -94,6 +107,8 @@ def validate() -> None:
             Fernet(SECRET_KEY)
         except (ValueError, TypeError):
             problems.append("TONIEFI_SECRET_KEY is not a valid Fernet key")
+    if not isinstance(USER_QUOTA_BYTES, int) or USER_QUOTA_BYTES < 0:
+        problems.append("TONIEFI_USER_QUOTA_BYTES must be a whole number of bytes, 0 or more")
     if PUBLIC_ORIGIN and not _is_origin(PUBLIC_ORIGIN):
         problems.append("TONIEFI_PUBLIC_ORIGIN must be scheme://host[:port] with no path")
     if problems:

@@ -16,11 +16,12 @@ import time
 
 import httpx
 import jwt
+from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
-from . import config, jobs, tenant
+from . import config, jobs, quota, tenant
 
 # Asymmetric only, and always this list: the token never chooses its algorithm.
 ALGORITHMS = ["RS256", "ES256"]
@@ -32,6 +33,9 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 SIGN_IN_REQUIRED = {"detail": "Sign in required."}
 CROSS_SITE_REFUSED = {"detail": "Cross-site request refused."}
+UPLOAD_SIZE_REQUIRED = {"detail": "Upload size is required."}
+
+UPLOAD_PATH = "/api/uploads/prepare"
 
 
 class Rejected(Exception):
@@ -159,7 +163,10 @@ def verify(token: str) -> str:
 
 
 class IdentityMiddleware:
-    """Set the current user from the proxy's token, or refuse the request."""
+    """Set the current user from the proxy's token, or refuse the request.
+
+    Also refuses an upload past the user's storage cap before its body is read.
+    """
 
     def __init__(self, app):
         self.app = app
@@ -196,6 +203,29 @@ class IdentityMiddleware:
         await run_in_threadpool(jobs.ensure_user, user)
         context = tenant.set_current(user)
         try:
+            if method == "POST" and scope["path"] == UPLOAD_PATH:
+                refusal = await run_in_threadpool(_upload_refusal, headers)
+                if refusal is not None:
+                    await refusal(scope, receive, send)
+                    return
             await self.app(scope, receive, send)
         finally:
             tenant.reset_current(context)
+
+
+def _upload_refusal(headers: Headers) -> JSONResponse | None:
+    """Refuse an upload past the current user's cap from its declared size alone.
+
+    Form parsing spools the whole body into a temp folder every user shares, so
+    this answers before a byte of the body is read.
+    """
+    if quota.limit() is None:
+        return None
+    declared = headers.getlist("content-length")
+    if len(declared) != 1 or not (declared[0].isascii() and declared[0].isdigit()):
+        return JSONResponse(UPLOAD_SIZE_REQUIRED, status_code=411)
+    try:
+        quota.require_room(int(declared[0]))
+    except HTTPException as full:
+        return JSONResponse({"detail": full.detail}, status_code=full.status_code)
+    return None

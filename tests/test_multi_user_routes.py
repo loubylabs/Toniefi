@@ -122,7 +122,7 @@ def test_anns_forge_defaults_and_dismissals_are_absent_for_bob(mu):
 def test_a_sync_route_runs_as_the_user_the_middleware_set(mu):
     response = mu.client.get("/api/status", headers=mu.as_user(BOB))
     assert response.status_code == 200
-    assert response.json()["library_dir"] == str(config.LIBRARY_DIR / tenant.user_for(BOB).id)
+    assert response.json()["user"] == {"email": BOB}
     assert mu.client.get("/api/status").status_code == 401
 
 
