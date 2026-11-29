@@ -47,8 +47,9 @@ check runs whether or not multi-user mode is configured.
 
 - The folder is mounted read-only at `/theme` with the same revalidation headers as `/static`.
 - The page shell (`index.html`, served for `/`, `/desk`, `/library`, `/tonies`, `/activity`,
-  `/settings`, `/collection/{slug}`) is built once at startup from the bundled file with exactly
-  these replacements, each of which must match exactly once or startup fails:
+  `/settings`, `/collection/{slug}`) is built from the bundled file on each request, and once at
+  startup as a check, with exactly these replacements, each of which must match exactly once or
+  startup fails:
   - after `<link rel="stylesheet" href="/static/style.css">` insert a new line
     `<link rel="stylesheet" href="/theme/theme.css">`;
   - if `favicon.svg` exists in the folder, `href="/static/favicon.svg"` becomes
