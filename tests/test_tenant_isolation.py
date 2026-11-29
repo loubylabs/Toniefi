@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +64,25 @@ def test_one_users_library_lock_does_not_block_another(two_users):
 
             threading.Thread(target=read_bob, daemon=True).start()
             assert done.wait(2)
+
+
+def test_a_library_root_is_resolved_once_per_process(two_users, monkeypatch):
+    ann, bob = two_users
+    resolved: list[Path] = []
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        resolved.append(self)
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    for _ in range(3):
+        for user in two_users:
+            with tenant.use(user):
+                library._library_lock()
+    assert resolved == [config.LIBRARY_DIR / ann.id, config.LIBRARY_DIR / bob.id]
+    with tenant.use(ann):
+        assert library._library_lock() is library._library_locks[(config.LIBRARY_DIR / ann.id).resolve()]
 
 
 def test_the_same_users_library_lock_is_shared_across_threads(two_users):

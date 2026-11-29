@@ -116,9 +116,12 @@ TonieFi has no screen for this.
 2. Stop TonieFi, or accept that the next step can race a running job.
 3. Delete `LIBRARY_DIR/<user-id>`, `WORK_DIR/<user-id>` and `DATA_DIR/users/<user-id>`. Find the
    id by searching `DATA_DIR/users/*/user.json` for the email, or compute it as above.
+4. Restart TonieFi. A running process keeps the removed user's database connection open, so until
+   it restarts the same person signing in again would hit errors.
 
 A running process keeps a removed user in its worker rotation until it restarts. With no folder
-left, the rotation skips them. If the same person signs in again later, they start empty.
+left, the rotation skips them. If the same person signs in again after the restart, they start
+empty.
 
 ## Backing up
 

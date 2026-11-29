@@ -443,8 +443,8 @@ test("the Account block shows the email only without a usable logout URL", () =>
 
 test("home Settings has no Account block", () => {
   const view = renderSettingsWith({ user: null, logout_url: null, library_dir: "/library" });
-  assert.equal(view.section.hidden, true);
-  assert.equal(textOf(view.section), "");
+  assert.equal(view.section, undefined);
+  assert.equal(view.nodes.some((node) => node.attributes?.get("aria-labelledby") === "user-settings-title"), false);
   assert.equal(view.signOut, undefined);
 });
 

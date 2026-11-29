@@ -126,7 +126,8 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
       ]),
     ]);
     const stale = element("div", { className: "stale-notice", role: "status", hidden: true });
-    const userSection = element("section", { className: "settings-section user-settings", "aria-labelledby": "user-settings-title", hidden: true });
+    // Created only once status names a signed-in user, so a home install never has one.
+    let userSection = null;
     const account = element("section", { className: "settings-section account-settings", "aria-labelledby": "account-settings-title" });
     const system = element("section", { className: "settings-section system-settings", "aria-labelledby": "system-settings-title" });
     const disclosures = element("section", { className: "settings-section disclosure-settings", "aria-labelledby": "disclosure-settings-title" });
@@ -352,11 +353,15 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
     function renderUser() {
       const user = status?.user;
       const logoutUrl = safeHttpUrl(status?.logout_url);
-      userSection.hidden = !user;
-      if (!user) {
-        replace(userSection);
-        return;
+      if (Boolean(user) !== Boolean(userSection)) {
+        // Only when the section comes or goes: re-placing the sections on
+        // every poll would take focus out of the credentials form.
+        userSection = user
+          ? element("section", { className: "settings-section user-settings", "aria-labelledby": "user-settings-title" })
+          : null;
+        replace(root, header, stale, userSection, account, system, disclosures);
       }
+      if (!user) return;
       replace(userSection,
         element("div", { className: "settings-section-heading" }, [
           iconNode("account"),
@@ -477,7 +482,7 @@ export function createSettingsScreen({ request = api, refresh } = {}) {
       render();
     }
 
-    root.append(header, stale, userSection, account, system, disclosures);
+    root.append(header, stale, account, system, disclosures);
     replace(workspace, root);
     renderDisclosures();
     render();

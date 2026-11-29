@@ -51,10 +51,20 @@ _library_locks: dict[Path, threading.RLock] = {}
 _library_locks_guard = threading.Lock()
 
 
+# Each unresolved root's resolved form, so a root on a network share costs one
+# filesystem call per process rather than one per lock.
+_resolved_roots: dict[Path, Path] = {}
+
+
 def _library_lock() -> threading.RLock:
     """The re-entrant manifest lock for the current user's library root."""
-    root = tenant.library_dir().resolve()
+    configured = tenant.library_dir()
     with _library_locks_guard:
+        root = _resolved_roots.get(configured)
+    if root is None:
+        root = configured.resolve()
+    with _library_locks_guard:
+        root = _resolved_roots.setdefault(configured, root)
         lock = _library_locks.get(root)
         if lock is None:
             lock = _library_locks[root] = threading.RLock()

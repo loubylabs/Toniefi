@@ -83,8 +83,8 @@ def human_size(size: int) -> str:
     return f"{value:.1f} {unit}" if round(value, 1) < 10 else f"{value:.0f} {unit}"
 
 
-def full_detail(used: int, cap: int) -> str:
-    return (f"Your library is full ({human_size(used)} of {human_size(cap)}). "
+def full_detail(used_bytes: int, cap: int) -> str:
+    return (f"Your library is full ({human_size(used_bytes)} of {human_size(cap)}). "
             "Delete a story to make room.")
 
 
