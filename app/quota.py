@@ -2,11 +2,14 @@
 
 The cap gates starting work that adds audio; it never stops a running job, so
 a user can overshoot by one batch. Usage is the size of the files under the
-user's library and upload staging folders, measured fresh on each gated request.
+user's library and upload staging folders, measured fresh on each gated request
+(only the figure shown in status is cached briefly).
 """
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -42,16 +45,40 @@ def _tree_bytes(folder: Path) -> int:
 
 
 def used() -> int:
+    """Fresh usage; every gate measures with this."""
     return _tree_bytes(tenant.library_dir()) + _tree_bytes(tenant.upload_stage_dir())
 
 
+# Status is polled every few seconds per open tab, and a hosted library can sit
+# on a slow filesystem, so the figure it shows may be this old. Gates never use it.
+STATUS_CACHE_SECONDS = 10.0
+_status_cache: dict[Path, tuple[float, int]] = {}
+_status_cache_lock = threading.Lock()
+
+
+def used_for_status() -> int:
+    """Usage for display, cached per library root for STATUS_CACHE_SECONDS."""
+    root = tenant.library_dir()
+    now = time.monotonic()
+    with _status_cache_lock:
+        cached = _status_cache.get(root)
+    if cached is not None and now - cached[0] < STATUS_CACHE_SECONDS:
+        return cached[1]
+    measured = used()
+    with _status_cache_lock:
+        _status_cache[root] = (now, measured)
+    return measured
+
+
 def human_size(size: int) -> str:
-    """Base 1024, one decimal below 10 and none from 10 up: 2.0 KB, 3.2 GB, 20 GB."""
+    """Base 1024; whole bytes, then one decimal below 10 and none from 10 up: 5 B, 2.0 KB, 20 GB."""
     value = float(size)
     for unit in UNITS:
         if unit == UNITS[-1] or round(value) < 1024:
             break
         value /= 1024
+    if unit == UNITS[0]:
+        return f"{size} B"
     return f"{value:.1f} {unit}" if round(value, 1) < 10 else f"{value:.0f} {unit}"
 
 

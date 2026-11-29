@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -191,6 +195,62 @@ def test_status_in_multi_user_mode_shows_the_user_and_hides_server_paths(mu, mon
     assert status["upload_stage_dir"] is None
 
 
+@pytest.fixture
+def walks(monkeypatch):
+    """Count every fresh usage measurement."""
+    counted: list[str] = []
+    measure = quota.used
+
+    def counting_used() -> int:
+        counted.append(tenant.current().email)
+        return measure()
+
+    monkeypatch.setattr(quota, "used", counting_used)
+    return counted
+
+
+def test_two_status_calls_inside_the_window_walk_once(mu, walks):
+    make_library(ANN)
+    headers = mu.as_user(ANN)
+    first = mu.client.get("/api/status", headers=headers).json()["storage"]
+    with tenant.use(tenant.user_for(ANN)):
+        (tenant.library_dir() / "later.bin").write_bytes(b"x" * 100)
+    second = mu.client.get("/api/status", headers=headers).json()["storage"]
+    assert walks == [ANN]
+    assert second == first
+
+
+def test_status_measures_again_once_the_window_passes(mu, walks, monkeypatch):
+    make_library(ANN)
+    headers = mu.as_user(ANN)
+    first = mu.client.get("/api/status", headers=headers).json()["storage"]["used_bytes"]
+    with tenant.use(tenant.user_for(ANN)):
+        (tenant.library_dir() / "later.bin").write_bytes(b"x" * 100)
+    monkeypatch.setattr(quota, "STATUS_CACHE_SECONDS", 0.0)
+    second = mu.client.get("/api/status", headers=headers).json()["storage"]["used_bytes"]
+    assert (len(walks), second) == (2, first + 100)
+
+
+def test_a_gate_measures_fresh_while_status_is_cached(mu):
+    slug = make_library(ANN)
+    headers = mu.as_user(ANN)
+    shown = mu.client.get("/api/status", headers=headers).json()["storage"]["used_bytes"]
+    assert shown < CAP
+    fill_to_cap(ANN)
+    assert mu.client.get("/api/status", headers=headers).json()["storage"]["used_bytes"] == shown
+    assert call(mu, ANN, "librivox", slug).status_code == 413
+    response, reads = raw_upload(mu, {"Content-Length": "1"})
+    assert (response.status_code, reads) == (413, [])
+
+
+def test_one_users_cached_figure_is_never_shown_to_another(mu):
+    make_library(ANN)
+    fill_to_cap(ANN)
+    ann = mu.client.get("/api/status", headers=mu.as_user(ANN)).json()["storage"]["used_bytes"]
+    bob = mu.client.get("/api/status", headers=mu.as_user(BOB)).json()["storage"]["used_bytes"]
+    assert (ann, bob) == (CAP, 0)
+
+
 def test_with_no_logout_url_status_shows_null(mu):
     assert mu.client.get("/api/status", headers=mu.as_user(ANN)).json()["logout_url"] is None
 
@@ -249,8 +309,19 @@ def test_an_upload_that_fits_reaches_the_route_and_is_read(mu):
 # ------------------------------------------------------------- configuration
 
 def test_the_cap_defaults_to_20_gib():
-    assert config._whole_number(str(20 * 1024**3)) == 21474836480
+    """A freshly loaded config, with the variable unset, caps each user at 20 GiB."""
+    env = {name: value for name, value in os.environ.items() if name != "TONIEFI_USER_QUOTA_BYTES"}
+    loaded = subprocess.run(
+        [sys.executable, "-c", "from app import config; print(repr(config.USER_QUOTA_BYTES))"],
+        cwd=Path(__file__).resolve().parents[1], env=env,
+        capture_output=True, text=True, check=True,
+    )
+    assert loaded.stdout.strip() == "21474836480"
+
+
+def test_a_cap_that_is_not_a_number_is_kept_for_validate_to_name():
     assert config._whole_number("abc") == "abc"
+    assert config._whole_number("5") == 5
 
 
 @pytest.mark.parametrize("value", ["abc", "1.5", -1])
@@ -273,7 +344,9 @@ def test_home_mode_ignores_the_cap_setting(monkeypatch):
 # ------------------------------------------------------------------- sizes
 
 @pytest.mark.parametrize("size, shown", [
-    (0, "0.0 B"),
+    (0, "0 B"),
+    (5, "5 B"),
+    (1023, "1023 B"),
     (2048, "2.0 KB"),
     (int(3.2 * 1024**3), "3.2 GB"),
     (21474836480, "20 GB"),
@@ -281,7 +354,7 @@ def test_home_mode_ignores_the_cap_setting(monkeypatch):
     (1023 * 1024 + 1000, "1.0 MB"),
     (5 * 1024**4, "5.0 TB"),
 ])
-def test_sizes_render_with_one_decimal_below_ten(size, shown):
+def test_sizes_render_whole_bytes_then_one_decimal_below_ten(size, shown):
     assert quota.human_size(size) == shown
 
 

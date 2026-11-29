@@ -304,7 +304,7 @@ def status() -> dict[str, Any]:
         "build_url": version.BUILD_URL,
         "user": {"email": tenant.current().email} if hosted else None,
         "logout_url": (config.LOGOUT_URL or None) if hosted else None,
-        "storage": {"used_bytes": quota.used(), "quota_bytes": quota.limit()} if hosted else None,
+        "storage": {"used_bytes": quota.used_for_status(), "quota_bytes": quota.limit()} if hosted else None,
         # Server paths are not shown to the users of a shared instance.
         "library_dir": None if hosted else str(tenant.library_dir()),
         "tonie_limit_seconds": config.TONIE_LIMIT_SECONDS,
@@ -484,7 +484,7 @@ def librivox_import(body: LibrivoxImport) -> dict[str, Any]:
 
 @app.post("/api/uploads/prepare")
 async def prepare_uploads(body: Annotated[UploadPrepare, Form()]) -> dict[str, Any]:
-    # IdentityMiddleware already refused an over-cap upload before its body was read.
+    # Re-checks the cap after IdentityMiddleware's body-free check on Content-Length.
     await run_in_threadpool(quota.require_room)
     files, title = body.files, body.title
     try:
