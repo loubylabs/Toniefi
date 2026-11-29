@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import sqlite3
 import threading
@@ -9,7 +10,7 @@ import time
 
 import pytest
 
-from app import config, db, jobs, tenant
+from app import config, db, jobs, library, tenant
 from tests.conftest import reset_registry
 
 
@@ -119,6 +120,55 @@ def test_start_recovers_every_user_on_disk(multi, monkeypatch):
         with tenant.use(user):
             assert db.get_job(1)["status"] == "failed"
     assert set(tenant.known_users()) == set(multi)
+
+
+def corrupt_database(user: tenant.User) -> None:
+    with tenant.use(user):
+        db.close_thread_connections()
+        tenant.db_path().write_bytes(b"this is not a database" * 100)
+
+
+def test_one_users_failed_recovery_does_not_stop_the_others(multi, monkeypatch, caplog):
+    ann, bob = multi
+    with tenant.use(bob):
+        job = db.create_job("prepare_url", "x", {})
+        db.update_job(job, status="running")
+    corrupt_database(ann)
+    reset_registry()
+    monkeypatch.setattr(config, "WORKER_THREADS", 0)
+    with caplog.at_level(logging.WARNING, logger="app.jobs"):
+        jobs.start()
+    with tenant.use(bob):
+        assert db.get_job(job)["status"] == "failed"
+    assert tenant.known_users() == [bob]
+    warning = next(r for r in caplog.records if r.levelno == logging.WARNING)
+    assert ann.id in warning.getMessage()
+    assert "file is not a database" in warning.getMessage()
+
+
+def test_a_user_whose_recovery_fails_after_the_database_opens_is_left_out(multi, monkeypatch):
+    ann, bob = multi
+    reset_registry()
+    monkeypatch.setattr(config, "WORKER_THREADS", 0)
+    real_recover = library.recover_collection_publications
+
+    def recover():
+        if tenant.current() == ann:
+            raise OSError("library unreadable")
+        real_recover()
+
+    monkeypatch.setattr(library, "recover_collection_publications", recover)
+    jobs.start()
+    assert tenant.known_users() == [bob]
+
+
+def test_a_failed_recovery_at_home_still_stops_startup(monkeypatch):
+    jobs.ensure_user(tenant.ROOT)
+    corrupt_database(tenant.ROOT)
+    reset_registry()
+    monkeypatch.setattr(config, "WORKER_THREADS", 0)
+    with pytest.raises(sqlite3.DatabaseError):
+        jobs.start()
 
 
 def test_user_json_names_the_owner(multi):

@@ -3,6 +3,7 @@ minutes, and an HTTP request should not be holding the bag while they run."""
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import threading
 import time
@@ -12,6 +13,7 @@ from uuid import uuid4
 
 from . import audio, config, db, forge, ingest, library, prepare, push, quota, tenant
 
+log = logging.getLogger(__name__)
 _threads: list[threading.Thread] = []
 _stop = threading.Event()
 _upload_stage_lock = threading.RLock()
@@ -415,11 +417,13 @@ _cursor = 0
 _cursor_lock = threading.Lock()
 
 
-def ensure_user(user: tenant.User) -> None:
+def ensure_user(user: tenant.User, *, recover: bool = False) -> None:
     """Register a user and prepare their folders and database, once per process.
 
-    Once ensured, a user is never prepared again, so deleting their folders
-    while the process runs does not bring them back.
+    With `recover`, startup recovery runs before the user is registered, so a
+    user whose recovery fails is never registered. Once ensured, a user is
+    never prepared again, so deleting their folders while the process runs
+    does not bring them back.
     """
     if user in _ensured:
         return
@@ -429,6 +433,8 @@ def ensure_user(user: tenant.User) -> None:
         with tenant.use(user):
             tenant.ensure_dirs()
             db.init()
+            if recover:
+                _recover()
             # Last, so a worker never sees a registered user with no schema.
             tenant.register(user)
         _ensured.add(user)
@@ -532,9 +538,15 @@ def _recover() -> None:
 
 def start() -> None:
     for user in tenant.discover_users():
-        ensure_user(user)
-        with tenant.use(user):
-            _recover()
+        try:
+            ensure_user(user, recover=True)
+        except Exception as exc:
+            # A home install with a broken database must fail loudly. With many
+            # users, one bad folder must not keep everyone else out.
+            if not tenant.multi_user():
+                raise
+            log.warning("Skipping user %s until restart: startup recovery failed: %s",
+                        user.id, exc)
     for _ in range(config.WORKER_THREADS):
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
