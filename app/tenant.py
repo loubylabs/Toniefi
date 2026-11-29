@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import json
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -102,3 +105,51 @@ def upload_stage_dir() -> Path:
 def ensure_dirs() -> None:
     for directory in (library_dir(), work_dir(), data_dir(), upload_stage_dir()):
         directory.mkdir(parents=True, exist_ok=True)
+
+
+# Every user this process knows, in the order it first saw them. The worker
+# rotation walks this; a user stays here until restart even if their folders go.
+_registry: dict[str, User] = {}
+_registry_lock = threading.Lock()
+
+
+def _users_dir() -> Path:
+    return config.DATA_DIR / "users"
+
+
+def discover_users() -> list[User]:
+    """Every user with a folder on disk; in home mode, the built-in user."""
+    if not multi_user():
+        return [ROOT]
+    if not _users_dir().is_dir():
+        return []
+    users = []
+    for folder in sorted(_users_dir().iterdir()):
+        try:
+            email = json.loads((folder / "user.json").read_text(encoding="utf-8"))["email"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(email, str):
+            users.append(User(id=folder.name, email=email))
+    return users
+
+
+def register(user: User) -> None:
+    """Add a user to the registry, recording whose folder it is the first time."""
+    with _registry_lock:
+        if user.id in _registry:
+            return
+        if multi_user():
+            record = _users_dir() / user.id / "user.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with record.open("x", encoding="utf-8") as handle:
+                    json.dump({"email": user.email, "created_at": time.time()}, handle)
+            except FileExistsError:
+                pass
+        _registry[user.id] = user
+
+
+def known_users() -> list[User]:
+    with _registry_lock:
+        return list(_registry.values())

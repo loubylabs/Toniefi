@@ -8,14 +8,25 @@ from typing import Callable
 import httpx
 import pytest
 
-from app import config, db, ingest, main, podcast
+from app import config, db, ingest, jobs, main, podcast, tenant
 
 Answer = Callable[[httpx.Request], httpx.Response]
+
+
+def reset_registry() -> None:
+    """Forget every known user, as a freshly started process would."""
+    with tenant._registry_lock:
+        tenant._registry.clear()
+    with jobs._ensure_lock:
+        jobs._ensured.clear()
+    with jobs._cursor_lock:
+        jobs._cursor = 0
 
 
 @pytest.fixture(autouse=True)
 def _isolated_database(monkeypatch, tmp_path):
     db.close_thread_connections()
+    reset_registry()
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "library")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")

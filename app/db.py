@@ -656,10 +656,21 @@ def clone_failed_job(job_id: int) -> int:
             raise
 
 
-def claim_job() -> dict[str, Any] | None:
-    """Atomically move the oldest queued job to running."""
+def claim_job(max_running: int | None = None) -> dict[str, Any] | None:
+    """Atomically move the oldest queued job to running.
+
+    With max_running, claim nothing while this database already has that many
+    running jobs. The count and the claim share one lock hold, so two workers
+    cannot both see room for the last slot.
+    """
     conn = connect()
     with _lock:
+        if max_running is not None:
+            (running,) = conn.execute(
+                "SELECT COUNT(*) FROM jobs WHERE status='running'"
+            ).fetchone()
+            if running >= max_running:
+                return None
         row = conn.execute(
             "SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1"
         ).fetchone()

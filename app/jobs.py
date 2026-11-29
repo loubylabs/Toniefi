@@ -409,31 +409,89 @@ def _handle(job: dict) -> dict:
     raise RuntimeError(f"Unknown job kind: {kind}")
 
 
+_ensured: set[tenant.User] = set()
+_ensure_lock = threading.Lock()
+_cursor = 0
+_cursor_lock = threading.Lock()
+
+
+def ensure_user(user: tenant.User) -> None:
+    """Register a user and prepare their folders and database, once per process.
+
+    Once ensured, a user is never prepared again, so deleting their folders
+    while the process runs does not bring them back.
+    """
+    if user in _ensured:
+        return
+    with _ensure_lock:
+        if user in _ensured:
+            return
+        with tenant.use(user):
+            tenant.register(user)
+            tenant.ensure_dirs()
+            db.init()
+        _ensured.add(user)
+
+
+def running_limit() -> int | None:
+    """How many jobs one user may have running; home mode has no limit."""
+    if not tenant.multi_user():
+        return None
+    return max(1, config.WORKER_THREADS - 1)
+
+
+def _claim_next() -> tuple[tenant.User, dict] | None:
+    """Claim the next job, taking users in turn from a shared cursor."""
+    global _cursor
+    limit = running_limit()
+    with _cursor_lock:
+        users = tenant.known_users()
+        for step in range(len(users)):
+            index = (_cursor + step) % len(users)
+            user = users[index]
+            with tenant.use(user):
+                try:
+                    # Opening a connection creates the folders, so a user an
+                    # operator removed must be skipped before it is touched.
+                    if not tenant.data_dir().is_dir():
+                        continue
+                    job = db.claim_job(limit)
+                except Exception:  # noqa: BLE001 - one user's failure must not stall the rest
+                    traceback.print_exc()
+                    continue
+            if job is not None:
+                _cursor = (index + 1) % len(users)
+                return user, job
+    return None
+
+
 def _worker() -> None:
     while not _stop.is_set():
         try:
-            job = db.claim_job()
+            claimed = _claim_next()
         except Exception:  # noqa: BLE001 - a dead thread would strand the queue
             traceback.print_exc()
-            job = None
-        if job is None:
+            claimed = None
+        if claimed is None:
             _stop.wait(1.5)
             continue
-        waited = time.time() - job["created_at"]
-        print(f"Job {job['id']} ({job['kind']}) started after {waited:.1f}s queued",
-              flush=True)
-        try:
-            result = _handle(job)
-            db.update_job(job["id"], status="done", progress="Finished",
-                          result=result or {}, error="")
-        except Exception as exc:  # noqa: BLE001 - surfaced to the UI verbatim
-            traceback.print_exc()
-            db.update_job(job["id"], status="failed",
-                          error=str(exc) or exc.__class__.__name__)
+        user, job = claimed
+        with tenant.use(user):
+            waited = time.time() - job["created_at"]
+            print(f"Job {job['id']} ({job['kind']}) started after {waited:.1f}s queued "
+                  f"user={user.id or 'home'}", flush=True)
+            try:
+                result = _handle(job)
+                db.update_job(job["id"], status="done", progress="Finished",
+                              result=result or {}, error="")
+            except Exception as exc:  # noqa: BLE001 - surfaced to the UI verbatim
+                traceback.print_exc()
+                db.update_job(job["id"], status="failed",
+                              error=str(exc) or exc.__class__.__name__)
 
 
-def start() -> None:
-    db.init()
+def _recover() -> None:
+    """Startup work for the current user, before any worker thread exists."""
     library.recover_collection_publications()
     interrupted = db.fail_stale_running()
     for job in interrupted:
@@ -445,6 +503,13 @@ def start() -> None:
     library.sweep_collection_stages(db.referenced_collection_stage_ids())
     sweep_upload_staging()
     sweep_work_scratch()
+
+
+def start() -> None:
+    for user in tenant.discover_users():
+        ensure_user(user)
+        with tenant.use(user):
+            _recover()
     for _ in range(config.WORKER_THREADS):
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()

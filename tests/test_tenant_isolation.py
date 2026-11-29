@@ -63,3 +63,27 @@ def test_one_users_library_lock_does_not_block_another(two_users):
 
             threading.Thread(target=read_bob, daemon=True).start()
             assert done.wait(2)
+
+
+def test_the_same_users_library_lock_is_shared_across_threads(two_users):
+    ann, _ = two_users
+    attempts: list[bool] = []
+
+    def try_ann_lock():
+        with tenant.use(ann):
+            lock = library._library_lock()
+            acquired = lock.acquire(blocking=False)
+            if acquired:
+                lock.release()
+            attempts.append(acquired)
+
+    def attempt():
+        thread = threading.Thread(target=try_ann_lock, daemon=True)
+        thread.start()
+        thread.join(2)
+
+    with tenant.use(ann):
+        with library.collection_lease():
+            attempt()
+    attempt()
+    assert attempts == [False, True]
