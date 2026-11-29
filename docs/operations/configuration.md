@@ -52,10 +52,29 @@ These are read by the application itself and work in both run modes.
 | `AUDIO_SAMPLE_RATE` | `44100` | Transcode target sample rate |
 | `WORKER_THREADS` | `2` | Concurrent background jobs; each start logs `Job N (kind) started after Xs queued` |
 | `YTDLP_PLAYER_CLIENTS` | `default,android` | YouTube clients that `yt-dlp` may use |
+| `TONIEFI_THEME_DIR` | unset | Folder holding `theme.css`; see [Theme](#theme) |
 
 `UPLOAD_STAGE_DIR` deliberately defaults inside `DATA_DIR` rather than `WORK_DIR`. Retained
 upload input has a different lifecycle from disposable downloads and transcodes, which are
 removed when their job finishes.
+
+## Theme
+
+Set `TONIEFI_THEME_DIR` to a folder to restyle TonieFi with your own CSS. The screens, markup, and
+behaviour stay TonieFi's; with the variable unset, nothing changes. Mount the folder into the
+container and point the variable at its container path. The app refuses to start unless the path is
+a directory containing `theme.css`, and, if there is a `theme.json`, unless it is a JSON object
+whose optional `theme_color` is `#` plus six hex digits.
+
+| File | Effect |
+|---|---|
+| `theme.css` (required) | Loaded after `/static/style.css` on every page |
+| `favicon.svg` (optional) | Replaces the bundled favicon |
+| `theme.json` (optional) | `{"theme_color": "#rrggbb"}` replaces the `<meta name="theme-color">` value |
+| anything else | Served as a static file under `/theme/`, so `theme.css` can reference `fonts/x.woff2` |
+
+The folder is checked at startup. Files are read on each request, so editing `theme.css` takes
+effect on the next page load.
 
 ## Multi-user settings
 

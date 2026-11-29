@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, quote, unquote_to_bytes, urlparse
 
 from fastapi import FastAPI, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
@@ -24,6 +24,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     config.validate()
+    shell_document()  # a theme the shell cannot take stops startup, not the first page load
     jobs.start()
     yield
     jobs.stop()
@@ -929,12 +930,12 @@ def healthz() -> JSONResponse:
 @app.get("/tonies")
 @app.get("/activity")
 @app.get("/settings")
-def application_document() -> FileResponse:
+def application_document() -> Response:
     return shell_document()
 
 
 @app.get("/collection/{slug}")
-def collection_document(slug: str) -> FileResponse:
+def collection_document(slug: str) -> Response:
     return shell_document()
 
 
@@ -945,8 +946,38 @@ def collection_document(slug: str) -> FileResponse:
 REVALIDATE = {"Cache-Control": "no-cache"}
 
 
-def shell_document() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html", headers=REVALIDATE)
+def replace_once(text: str, old: str, new: str) -> str:
+    if text.count(old) != 1:
+        raise config.ConfigError(f"The theme cannot be applied: {old!r} must occur exactly once in index.html.")
+    return text.replace(old, new)
+
+
+def shell_document() -> Response:
+    """The page shell: the bundled file, or with the theme folder's changes if one is set."""
+    theme = config.THEME_DIR
+    if theme is None:
+        return FileResponse(STATIC_DIR / "index.html", headers=REVALIDATE)
+    html = (STATIC_DIR / "index.html").read_text()
+    stylesheet = '<link rel="stylesheet" href="/static/style.css">'
+    html = replace_once(html, stylesheet, stylesheet + '\n  <link rel="stylesheet" href="/theme/theme.css">')
+    if (theme / "favicon.svg").is_file():
+        html = replace_once(html, 'href="/static/favicon.svg"', 'href="/theme/favicon.svg"')
+    color = config.theme_color()
+    if color:
+        html = replace_once(html, '<meta name="theme-color" content="#0b2a20">', f'<meta name="theme-color" content="{color}">')
+    return HTMLResponse(html, headers=REVALIDATE)
+
+
+@app.get("/theme/{path:path}")
+def theme_file(path: str) -> FileResponse:
+    theme = config.THEME_DIR
+    if theme is None:
+        raise HTTPException(status_code=404)
+    root = theme.resolve()
+    target = (root / path).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(target, headers=REVALIDATE)
 
 
 class RevalidatedStaticFiles(StaticFiles):

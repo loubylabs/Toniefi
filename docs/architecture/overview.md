@@ -266,6 +266,9 @@ covered in [multi-user.md](../operations/multi-user.md).
   mounted `/static` app. It verifies the signed token, refuses cross-site writes, and refuses an
   over-cap upload before reading its body. Handlers that start their own threads must carry the
   context across themselves; none do today.
+- **An optional theme folder.** With `TONIEFI_THEME_DIR` set, `main.shell_document()` adds the
+  folder's `theme.css` link after the bundled stylesheet, and `/theme/...` serves the folder's files
+  with the same revalidation headers as `/static`.
 - **One connection per thread per database.** `db.connect()` keeps a connection for each database
   path a thread has used.
 - **The worker pool rotates across users.** The shared `WORKER_THREADS` pool walks a registry of

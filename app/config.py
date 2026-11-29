@@ -1,7 +1,9 @@
 """Runtime configuration, all overridable by environment variable."""
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,6 +38,10 @@ PUBLIC_ORIGIN = os.getenv("TONIEFI_PUBLIC_ORIGIN", "")
 # Fernet key for stored myTonies passwords in multi-user mode.
 SECRET_KEY = os.getenv("TONIEFI_SECRET_KEY", "")
 LOGOUT_URL = os.getenv("TONIEFI_LOGOUT_URL", "")
+
+# An optional folder holding theme.css, loaded after the bundled stylesheet
+# (see app/main.py). Unset or empty means no theme.
+THEME_DIR: Path | None = Path(os.environ["TONIEFI_THEME_DIR"]) if os.getenv("TONIEFI_THEME_DIR") else None
 
 
 def _whole_number(text: str) -> int | str:
@@ -84,8 +90,39 @@ class ConfigError(RuntimeError):
     """The configuration cannot be run safely; startup must stop."""
 
 
+def theme_color() -> str | None:
+    """The `theme_color` in the theme folder's theme.json, or None. Assumes validate() passed."""
+    if THEME_DIR is None or not (THEME_DIR / "theme.json").is_file():
+        return None
+    return json.loads((THEME_DIR / "theme.json").read_text()).get("theme_color")
+
+
+def _validate_theme() -> None:
+    if THEME_DIR is None:
+        return
+    problem = None
+    if not THEME_DIR.is_dir():
+        problem = f"{THEME_DIR} is not a directory"
+    elif not (THEME_DIR / "theme.css").is_file():
+        problem = f"{THEME_DIR} has no theme.css"
+    elif (THEME_DIR / "theme.json").exists():
+        try:
+            settings = json.loads((THEME_DIR / "theme.json").read_text())
+        except (OSError, ValueError) as exc:
+            problem = f"theme.json is not readable JSON ({exc})"
+        else:
+            color = settings.get("theme_color") if isinstance(settings, dict) else None
+            if not isinstance(settings, dict):
+                problem = "theme.json must be a JSON object"
+            elif color is not None and not (isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color)):
+                problem = "theme.json theme_color must be # followed by six hex digits"
+    if problem:
+        raise ConfigError(f"TONIEFI_THEME_DIR is not usable: {problem}.")
+
+
 def validate() -> None:
-    """Refuse a partial or unsafe multi-user configuration. Home mode is untouched."""
+    """Refuse a bad theme folder and a partial or unsafe multi-user configuration."""
+    _validate_theme()
     required = {
         "TONIEFI_AUTH_JWKS_URL": AUTH_JWKS_URL,
         "TONIEFI_AUTH_ISSUER": AUTH_ISSUER,
