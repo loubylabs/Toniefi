@@ -32,6 +32,11 @@ Inside a playlist, such an entry is stepped over rather than failing the whole p
 other videos are downloaded and numbered straight through, and the collection row in Library says
 how many videos were left out. The job fails only when the playlist yielded no audio at all.
 
+## A YouTube link fails with "HTTP Error 403: Forbidden"
+
+YouTube refuses some downloads at random, even for a public video. TonieFi runs a refused download
+up to three times before it reports this error. When you still see it, press **Retry**.
+
 ## The tray will not accept my playlist row
 
 Unticking every entry holds the row back with **Pick at least one video from this playlist, or

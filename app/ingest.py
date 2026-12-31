@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
 import httpx
 
 from . import audio, config, forge, library, tenant
+
+log = logging.getLogger(__name__)
 
 Progress = Callable[..., None]
 """A progress reporter: progress(message) or progress(message, percent).
@@ -170,6 +174,32 @@ def player_client_args() -> list[str]:
         return []
     return ["--extractor-args",
             f"youtube:player_client={config.YTDLP_PLAYER_CLIENTS}"]
+
+
+DOWNLOAD_TRIES = 3
+_REFUSED_AT_RANDOM = "unable to download video data: HTTP Error 403"
+
+
+def run_download(cmd: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run a yt-dlp download, and run it again when YouTube refuses the audio.
+
+    YouTube answers 403 to some download links at random: 14 of 48 identical
+    runs of one public video on 2026-12-31. yt-dlp's own retries reuse the
+    refused link, so only a new run gets a new one. Entries that already
+    finished stay in the output folder, and yt-dlp steps over them. Every other
+    failure is returned at once, and `timeout` covers all the tries together.
+    """
+    started = time.monotonic()
+    remaining = timeout
+    for attempt in range(1, DOWNLOAD_TRIES + 1):
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, errors="replace", timeout=remaining
+        )
+        if _REFUSED_AT_RANDOM not in proc.stderr or attempt == DOWNLOAD_TRIES:
+            break
+        log.warning("YouTube refused a download (403), try %d of %d", attempt, DOWNLOAD_TRIES)
+        remaining = timeout - (time.monotonic() - started)
+    return proc
 
 
 def _playlist_items_spec(items: list[int]) -> str:
@@ -347,9 +377,7 @@ def import_url(
                           "%(section_number)03d-%(section_title).60s.%(ext)s"]
         cmd.append(url)
 
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, errors="replace", timeout=10800
-        )
+        proc = run_download(cmd, timeout=10800)
 
         info = _read_info_json(tmp)
         produced = _order_produced_audio(tmp, chapters_dir)

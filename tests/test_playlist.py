@@ -119,6 +119,76 @@ def fake_download(monkeypatch):
     return install
 
 
+REFUSED = "ERROR: unable to download video data: HTTP Error 403: Forbidden\n"
+
+
+@pytest.fixture
+def yt_dlp_answers(monkeypatch):
+    """Answer each yt-dlp run with the next stderr in the list; an empty one leaves audio."""
+    commands: list[list[str]] = []
+    timeouts: list[float] = []
+
+    def install(*answers: str):
+        queue = list(answers)
+
+        def run(command, **kwargs):
+            commands.append(list(command))
+            timeouts.append(kwargs["timeout"])
+            stderr = queue.pop(0)
+            if not stderr:
+                (Path(command[command.index("-o") + 1]).parent / "000-Only.mp3").write_bytes(b"audio")
+            return SimpleNamespace(returncode=1 if stderr else 0, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(ingest.shutil, "which", lambda name: "/usr/bin/yt-dlp")
+        monkeypatch.setattr(ingest.subprocess, "run", run)
+        return SimpleNamespace(commands=commands, timeouts=timeouts)
+
+    return install
+
+
+def import_one_video(stage_id: str):
+    return ingest.import_url(
+        "https://www.youtube.com/watch?v=aaa", stage_id=stage_id, use_chapters=False)
+
+
+def test_a_download_the_site_refuses_at_random_is_tried_again(isolated_library, yt_dlp_answers):
+    runs = yt_dlp_answers(REFUSED, REFUSED, "")
+
+    result = import_one_video("url-refused-twice")
+
+    assert len(result["tracks"]) == 1
+    assert result["skipped"] == []
+    assert runs.commands == [runs.commands[0]] * 3
+
+
+def test_a_download_refused_three_times_fails_with_the_refusal(isolated_library, yt_dlp_answers):
+    runs = yt_dlp_answers(REFUSED, REFUSED, REFUSED)
+
+    with pytest.raises(RuntimeError, match="HTTP Error 403: Forbidden"):
+        import_one_video("url-refused-always")
+
+    assert len(runs.commands) == 3
+
+
+def test_a_failure_that_another_try_cannot_fix_is_not_repeated(isolated_library, yt_dlp_answers):
+    runs = yt_dlp_answers("ERROR: [youtube] aaa: Private video\n")
+
+    with pytest.raises(RuntimeError, match="Private video"):
+        import_one_video("url-private")
+
+    assert len(runs.commands) == 1
+
+
+def test_every_try_shares_one_time_limit(isolated_library, yt_dlp_answers, monkeypatch):
+    runs = yt_dlp_answers(REFUSED, "")
+    clock = iter([0.0, 800.0])
+    monkeypatch.setattr(ingest.time, "monotonic", lambda: next(clock))
+
+    import_one_video("url-time-limit")
+
+    assert runs.timeouts == [10800, 10000.0]
+
+
 def test_a_video_link_that_also_names_a_playlist_downloads_only_that_video(
     isolated_library, fake_download,
 ):
