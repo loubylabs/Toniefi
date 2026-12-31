@@ -880,6 +880,23 @@ def test_the_download_lands_in_scratch_under_the_work_dir_and_moves_in_under_its
     assert names(result) == ["001-baby-beluga-raffi.mp3"]
 
 
+def test_a_song_the_site_refuses_once_is_tried_again(stage_ready, web, youtube, monkeypatch):
+    serve_car_songs(web, youtube)
+    real = music.subprocess.run
+    refusals = ["ERROR: unable to download video data: HTTP Error 403: Forbidden\n"]
+
+    def refuses_once(command, **kwargs):
+        if "-x" in command and refusals:
+            return subprocess.CompletedProcess(command, 1, "", refusals.pop())
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(music.subprocess, "run", refuses_once)
+
+    result = music.import_music(PLAYLIST_URL, stage_id="music-refused-once", track_ids=["spotify:track:0001"])
+
+    assert names(result) == ["001-baby-beluga-raffi.mp3"]
+
+
 def test_a_download_is_judged_by_the_mp3_it_left_not_by_its_exit_code(stage_ready, web, youtube, monkeypatch):
     serve_car_songs(web, youtube)
     real = music.subprocess.run

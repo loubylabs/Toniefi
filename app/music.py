@@ -299,8 +299,7 @@ def _download(video_id: str, target: Path) -> str | None:
             f"https://www.youtube.com/watch?v={video_id}",
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                                  timeout=DOWNLOAD_TIMEOUT)
+            proc = ingest.run_download(cmd, timeout=DOWNLOAD_TIMEOUT)
         except subprocess.TimeoutExpired:
             return f"the download took longer than {DOWNLOAD_TIMEOUT // 60} minutes."
         produced = scratch / "song.mp3"
